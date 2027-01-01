@@ -3,8 +3,8 @@
 import type { JabbuConfig } from "../config";
 import type * as HostModule from "../lanes/host";
 import type { LaneHostOps } from "../lanes/host";
-import type * as LandModule from "../lanes/land";
-import type { LandLane } from "../lanes/land";
+import type * as LandGateModule from "../lanes/land-gate";
+import type { GatedLand } from "../lanes/land-gate";
 import type { LaneReviewDeps } from "../lanes/review";
 import type * as MissingModule from "../lanes/worktree-missing";
 import type { LaneWorktreeMissingInfo } from "../lanes/worktree-missing";
@@ -20,7 +20,7 @@ export interface LaneRuntimeDeps {
 	reviewerConfig: () => JabbuConfig;
 	laneReviewRun: ProcessRunner | undefined;
 	/** `DaemonOptions.landLane`: a test seam replacing the real lander. */
-	landLane: LandLane | undefined;
+	landLane: GatedLand | undefined;
 	log: Logger;
 }
 
@@ -28,7 +28,7 @@ export interface LaneRuntimeDeps {
 export class LazyLaneRuntime {
 	readonly #ctx: DaemonContext;
 	readonly #deps: LaneRuntimeDeps;
-	#lander: LandLane | undefined;
+	#lander: GatedLand | undefined;
 	#reviewer: Omit<LaneReviewDeps, "headOf" | "now"> | undefined;
 	#localOps: LaneHostOps | undefined;
 
@@ -53,11 +53,11 @@ export class LazyLaneRuntime {
 		return this.#reviewer;
 	}
 
-	get lander(): LandLane {
+	get lander(): GatedLand {
 		if (this.#lander === undefined) {
-			const { createLaneLander } = require("../lanes/land") as typeof LandModule;
+			const { createGatedLander } = require("../lanes/land-gate") as typeof LandGateModule;
 			this.#lander =
-				this.#deps.landLane ?? createLaneLander({ removeWorktree: (input) => this.#hostOps.removeWorktree(input) });
+				this.#deps.landLane ?? createGatedLander({ removeWorktree: (input) => this.#hostOps.removeWorktree(input) });
 		}
 		return this.#lander;
 	}

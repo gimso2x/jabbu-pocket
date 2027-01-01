@@ -2,7 +2,8 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
-import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
+import { isThreadOrigin, parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
+import { isLaneOrigin } from "../core/origin-prefixes";
 import type { CouncilContext } from "../dispatch/council";
 import { NO_TOOL_SYSTEM_PROMPT, runNoToolCall } from "../dispatch/council-notool";
 import { CouncilService } from "../dispatch/council-run";
@@ -299,7 +300,11 @@ export function createCouncilService(
 			}
 		},
 		context: laneContextCollector(ctx, git),
-		onRunning: (input, running) => councilWait.mark(input.threadRef, running),
+		// A channel-body command has no thread title to hold, and a row there would make the ledger take the
+		// command's message for a thread: its answers would be dropped as a deleted thread's.
+		onRunning: (input, running) => {
+			if (isThreadOrigin(input.originKey) || isLaneOrigin(input.originKey)) councilWait.mark(input.threadRef, running);
+		},
 		now: () => ctx.clock.now(),
 		// 데몬은 로거를 이 서비스를 만든 뒤에 넣으므로 쓸 때 읽는다(만들 때 읽으면 undefined).
 		get log() {

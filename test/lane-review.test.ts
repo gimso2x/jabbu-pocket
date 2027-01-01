@@ -16,11 +16,13 @@ import {
 	REVIEW_OVERLAY_YAML,
 	REVIEW_SECTIONS,
 	reviewLane,
+	reviewModelWarning,
 	reviewPrompt,
 } from "../src/lanes/review";
 import { bootRuntime, overlayHash } from "../src/lanes/runtime";
 import { defaultGit, type GitRunner } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
+import type { LaneModelTiers } from "../src/model-tiers";
 import type { ProcessRunner, RunProcessOptions, RunProcessResult } from "../src/omp/process-runner-types";
 import { byteLength, redact } from "../src/redact";
 import type { LaneRow } from "../src/store/lane-rows";
@@ -78,11 +80,17 @@ describe("lane-review", () => {
 	function harness(
 		run: ProcessRunner,
 		policy: AutoLandPolicy | undefined,
-		extra: { git?: GitRunner; land?: LandLane; laneBusy?: () => boolean } = {},
+		extra: {
+			git?: GitRunner;
+			land?: LandLane;
+			laneBusy?: () => boolean;
+			laneModels?: () => LaneModelTiers;
+		} = {},
 	): LaneHarness {
 		const h = world.harness({
 			...(extra.land === undefined ? {} : { land: extra.land }),
 			...(extra.laneBusy === undefined ? {} : { laneBusy: extra.laneBusy }),
+			...(extra.laneModels === undefined ? {} : { laneModels: extra.laneModels }),
 			...(policy === undefined ? {} : { autoLandPolicy: () => policy }),
 			reviewer: {
 				ompBin: "/bin/omp-fake",
@@ -126,6 +134,7 @@ describe("lane-review", () => {
 		settle = true,
 		risk: LaneRisk = "L2",
 		title = "review",
+		more: { model?: string; parentOrigin?: string } = {},
 	): Promise<{ lane: LaneRow; sha: string }> {
 		const started = await h.manager.start({
 			title,
@@ -134,6 +143,7 @@ describe("lane-review", () => {
 			brief: "a.txt를 만든다",
 			acceptance: [CHECK_A],
 			risk,
+			...more,
 		});
 		await h.settle();
 		const sha = commitIn(started.cwd, "a.txt");
@@ -567,6 +577,118 @@ describe("lane-review", () => {
 				[`foo-bar-${otherSha}.diff`, `foo-bar-${otherSha}.omp.yml`, `foo-bar-${otherSha}.cwd`].sort(),
 			);
 			expect(readFileSync(join(reviewsDir(), `foo-bar-${otherSha}.cwd`, "sub", "f"), "utf8")).toBe("x");
+		});
+	});
+
+	describe("a review model close to or weaker than the worker's", () => {
+		const TIERS: LaneModelTiers = { high: "anthropic/a:high", middle: "anthropic/b:high", low: "zai/c" };
+		const BOTH = "작업 모델과 같은 공급자(anthropic) · 작업 모델보다 낮은 등급(middle < high)";
+
+		test.each<[string, Parameters<typeof reviewModelWarning>[0], string | undefined]>([
+			[
+				"same provider and a lower tier",
+				{ workerModel: "anthropic/a:high", workerTier: "high", reviewModel: "anthropic/b:high", tierModels: TIERS },
+				BOTH,
+			],
+			[
+				"a lower tier of another provider",
+				{ workerModel: "anthropic/b:high", workerTier: "middle", reviewModel: "zai/c", tierModels: TIERS },
+				"작업 모델보다 낮은 등급(low < middle)",
+			],
+			[
+				"a higher tier of the same provider",
+				{ workerModel: "anthropic/b:high", workerTier: "middle", reviewModel: "anthropic/a:high", tierModels: TIERS },
+				"작업 모델과 같은 공급자(anthropic)",
+			],
+			[
+				"two providers behind one proxy",
+				{ workerModel: "proxy/gemini-web/x", workerTier: "high", reviewModel: "proxy/deepseek-y", tierModels: {} },
+				undefined,
+			],
+			[
+				"one provider behind a proxy, efforts apart",
+				{
+					workerModel: "proxy/gemini-web/x:high",
+					workerTier: undefined,
+					reviewModel: "proxy/gemini-web/y:low",
+					tierModels: undefined,
+				},
+				"작업 모델과 같은 공급자(proxy/gemini-web)",
+			],
+			[
+				"one model on every tier counts as the highest",
+				{
+					workerModel: "p/worker",
+					workerTier: "high",
+					reviewModel: "q/m",
+					tierModels: { high: "q/m", middle: "q/m", low: "q/m" },
+				},
+				undefined,
+			],
+			[
+				"a tier model that differs by its effort is not that tier",
+				{ workerModel: "p/worker", workerTier: "high", reviewModel: "zai/c:low", tierModels: TIERS },
+				undefined,
+			],
+			[
+				"a name without a provider",
+				{ workerModel: "sonnet", workerTier: "high", reviewModel: "sonnet:low", tierModels: TIERS },
+				undefined,
+			],
+			[
+				"an unknown worker",
+				{ workerModel: undefined, workerTier: undefined, reviewModel: "zai/c", tierModels: TIERS },
+				undefined,
+			],
+		])("reviewModelWarning: %s", (_name, input, expected) => {
+			expect(reviewModelWarning(input)).toBe(expected);
+		});
+
+		/** The two models the fake omp lists, as tiers. */
+		const FAKE_TIERS: LaneModelTiers = { high: "fake/beta", middle: "fake/alpha" };
+		const FAKE_BOTH = "작업 모델과 같은 공급자(fake) · 작업 모델보다 낮은 등급(middle < high)";
+
+		/** A lane of the `high` tier closed and reviewed by `model`; `from`: the conversation that started it. */
+		async function reviewedBy(
+			model: string,
+			answer: string,
+			from = { parentOrigin: `discord/dm/${OWNER_DM}` } as object,
+		) {
+			const repo = makeRepo(repos);
+			const counted = countingLand();
+			const policy: AutoLandPolicy = { repos: [repo], maxRisk: "L2", review: { ...REVIEW, model } };
+			const h = harness(says(answer).run, policy, { land: counted.land, laneModels: () => FAKE_TIERS });
+			const closed = await closeLane(h, repo, true, "L2", "review", { model: "high", ...from });
+			return { h, counted, lane: requireLane(h, closed.lane.name) };
+		}
+
+		test("the receipt, the log and the auto-merge card say so, and CLEAR still merges", async () => {
+			const { h, counted, lane } = await reviewedBy("fake/alpha", "VERDICT: CLEAR");
+			expect(lane.meta.review).toMatchObject({ verdict: "CLEAR", modelWarning: FAKE_BOTH });
+			expect(h.logs.find((line) => line.includes("lane_reviewed"))).toContain(FAKE_BOTH);
+			expect(cardPosts(h.transport, lane)[0]?.content).toContain(`⚠️ 리뷰 모델 주의: ${FAKE_BOTH}`);
+			expect(counted.calls).toHaveLength(1);
+			expect(lane.meta.land?.state).toBe("landed");
+		});
+
+		test("the card that asks the owner says so too", async () => {
+			const { h, counted, lane } = await reviewedBy("fake/alpha", "src/a.ts:1 — 범위 밖\nVERDICT: BLOCK");
+			expect(lane.meta.review).toMatchObject({ verdict: "BLOCK", modelWarning: FAKE_BOTH });
+			expect(cardPosts(h.transport, lane)[0]?.content).toContain(`⚠️ 리뷰 모델 주의: ${FAKE_BOTH}`);
+			expect(counted.calls).toHaveLength(0);
+		});
+
+		test("a lane whose starting conversation is unknown compares the providers only", async () => {
+			const { lane } = await reviewedBy("fake/alpha", "VERDICT: CLEAR", {});
+			expect(lane.meta.review?.modelWarning).toBe("작업 모델과 같은 공급자(fake)");
+		});
+
+		test("nothing to warn about: no field, no log word, no card line", async () => {
+			const { h, lane } = await reviewedBy("other/r", "VERDICT: CLEAR");
+			expect(lane.meta.review?.verdict).toBe("CLEAR");
+			expect(lane.meta.review).not.toHaveProperty("modelWarning");
+			expect(h.logs.find((line) => line.includes("lane_reviewed"))).not.toContain("modelWarning");
+			expect(cardPosts(h.transport, lane)[0]?.content).not.toContain("리뷰 모델 주의");
 		});
 	});
 

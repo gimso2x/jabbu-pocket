@@ -172,6 +172,45 @@ describe("simple-remote", () => {
 			expect(referencesLocalWorkspace("일반 코드 설명해줘", "/home/u/workspace", "/home/u/.jabbu")).toBe(false);
 		});
 
+		test("the conversation's model and thinking ride in the remote print and in its local fallback, read at every call", async () => {
+			const dir = tmpDir();
+			const scripts: string[] = [];
+			const locals: string[][] = [];
+			let refused = false;
+			let settings: { model?: string; thinking?: string } = { model: "fake/alpha", thinking: "low" };
+			const tool = buildDispatchTool({
+				originKey: "discord/ch/100",
+				ompExecutable: "/bin/omp-local",
+				homeDir: "/home/u/.jabbu",
+				workspaceDir: dir,
+				dispatchPool: () => ({ simpleOffload: true }),
+				dispatchHosts: () => ({ node3: node3Host }),
+				modelSettings: () => settings,
+				probeCache: createRemoteProbeCache(),
+				run: simpleRunner({
+					print: (script) => {
+						scripts.push(script);
+						return refused ? failed(255, "ssh: connect to host node3 port 22: Connection refused") : ok("REMOTE_OK");
+					},
+					local: (cmd) => locals.push(cmd),
+				}),
+				log: pushLog([]),
+			});
+			const execute = () => tool.execute({ task: "설명" }, { signal: new AbortController().signal });
+			expect(await execute()).toBe("REMOTE_OK");
+			expect(scripts.at(-1)).toContain("'--model' 'fake/alpha' '--thinking' 'low'");
+			settings = { model: "fake/beta" };
+			expect(await execute()).toBe("REMOTE_OK");
+			expect(scripts.at(-1)).toContain("'--model' 'fake/beta'");
+			expect(scripts.at(-1)).not.toContain("--thinking");
+			refused = true;
+			expect(await execute()).toBe("LOCAL_OK");
+			expect(locals.at(-1)?.join(" ")).toContain("--model fake/beta");
+			settings = {};
+			await execute();
+			expect(scripts.at(-1)).not.toContain("--model");
+		});
+
 		test("offloads simple run to highest-scored ssh-omp node, masks secrets, and respects local pins & fallback", async () => {
 			const dir = tmpDir();
 			const overlay = join(dir, "simple.omp.yml");

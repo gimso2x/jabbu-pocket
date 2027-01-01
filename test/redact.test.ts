@@ -13,6 +13,7 @@ import {
 	truncateUtf8,
 } from "../src/redact";
 import { maskHomePath } from "../src/redact-home";
+import { maskingReplacer } from "../src/redact-json";
 import { cpuNow } from "./helpers/cpu-time";
 
 describe("redact", () => {
@@ -679,5 +680,283 @@ describe("replay paths wash past attachment handles", () => {
 		expect(block).toContain("과거 첨부");
 		expect(block).not.toContain("/home/dev");
 		expect(block).not.toContain("[첨부: ");
+	});
+});
+
+// Fake values, assembled at run time.
+const FAKE = ["hunter2", "longpw"].join("");
+const FAKE_PHRASE = "my long pass phrase";
+const FAKE_KEY = ["Zq9vK3mXpL7w", "Rt2Bn8Hs"].join("");
+
+describe("credential values that used to leak", () => {
+	test.each([
+		`SECRET_KEY=${FAKE}`,
+		`secret_key: "${FAKE}"`,
+		`secretKey: "${FAKE}"`,
+		`MY_SECRET_KEY=${FAKE}`,
+		`mySecretKey: "${FAKE}"`,
+	])("a secret key name: %s", (text) => {
+		expect(redact(text)).not.toContain("hunter2");
+		expect(redact(redact(text))).toBe(redact(text));
+	});
+
+	test("a secret key name as a tool argument", () => {
+		for (const name of ["SECRET_KEY", "secret_key", "secretKey", "MY_SECRET_KEY"])
+			expect(JSON.stringify({ [name]: FAKE }, maskingReplacer())).toBe(JSON.stringify({ [name]: REDACTED }));
+	});
+
+	test.each([
+		[`password=" ${FAKE}"`, `password="${REDACTED}"`],
+		[`password=", ${FAKE}"`, `password="${REDACTED}"`],
+		[`password=') ${FAKE}' next`, `password='${REDACTED}' next`],
+	])("a value that starts with a space or punctuation: %s", (text, masked) => {
+		expect(redact(text)).toBe(masked);
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		[`He said "hi and password="${FAKE_PHRASE}"`, `He said "hi and password="${REDACTED}"`],
+		[`echo dogs' password='${FAKE_PHRASE}'`, `echo dogs' password='${REDACTED}'`],
+	])("a value behind an unmatched quote: %s", (text, masked) => {
+		expect(redact(text)).toBe(masked);
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test("a quoted value over several lines is masked to its closing quote, within a bound", () => {
+		expect(redact(`password="line1\nline2 ${FAKE}" next`)).toBe(`password="${REDACTED}" next`);
+		expect(redact(`password="line1\r\nline2 ${FAKE}"`)).toBe(`password="${REDACTED}"`);
+		const far = `password="unclosed value\n${"plain line\n".repeat(60)}say "done"`;
+		expect(redact(far)).toBe(far.replace("unclosed value", REDACTED));
+	});
+
+	test.each([
+		`GH_TOKEN=$OTHER_TOKEN"${FAKE}"`,
+		`GH_TOKEN=$OTHER_TOKEN,${FAKE}`,
+		`GH_TOKEN=$OTHER_TOKEN"${FAKE}`,
+		`GH_TOKEN="$OTHER_TOKEN"${FAKE}`,
+		`GH_TOKEN=$(cat /run/token.txt),${FAKE}`,
+		`GH_TOKEN=\${OTHER_TOKEN}'${FAKE}' run`,
+	])("text glued to a reference masks the whole value: %s", (text) => {
+		expect(redact(text)).not.toContain("hunter2");
+		expect(redact(redact(text))).toBe(redact(text));
+	});
+
+	test("a reference followed by the next field of the text around it stays", () => {
+		for (const text of [
+			'{"GH_TOKEN":"$OTHER_TOKEN","page":2}',
+			'{"command":"GH_TOKEN=$OTHER_TOKEN","page":2}',
+			'{"a":{"GH_TOKEN":"$OTHER_TOKEN"},"b":1}',
+			"run GH_TOKEN=$OTHER_TOKEN, then stop",
+		])
+			expect(redact(text)).toBe(text);
+	});
+
+	test.each([
+		`password="abc api_key="${FAKE_KEY}"`,
+		`password="abc api_key="${FAKE_KEY}`,
+		`password="abc apiToken="${FAKE_KEY}"`,
+		`password="abc DB_PASSWORD=" ${FAKE_KEY}"`,
+	])("a quote that opens the next value closes nothing: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("Zq9v");
+		expect(masked).not.toContain("abc");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test("an unclosed value ends with its line when the next field opens below it", () => {
+		expect(redact(`password="abc\napi_key="${FAKE_KEY}"`)).toBe(`password="abc\napi_key="${REDACTED}"`);
+		expect(redact(`api_key="it's\n  "client_secret": "${FAKE}",`)).not.toContain("hunter2");
+		expect(redact(`DB_PASSWORD="\${OTHER}\nauthorization:\n  "DB_PASSWORD": "${FAKE}",`)).not.toContain("hunter2");
+	});
+
+	test("a value that merely ends in a credential name closes where it did", () => {
+		expect(redact(`password="see the api_key=" && echo "done"`)).toBe(`password="${REDACTED}" && echo "done"`);
+		expect(redact('{"password": "Enter password: ", "user": "kim"}')).toBe(
+			`{"password": "${REDACTED}", "user": "kim"}`,
+		);
+	});
+});
+
+describe("a credential name that stands where a value would", () => {
+	test.each([
+		`secret_key:\n  password: ${FAKE}`,
+		`secret_key:\n  password: "${FAKE}"`,
+		`SECRET_KEY=password: ${FAKE}`,
+		`SECRET_KEY=apiToken="${FAKE}"`,
+		`api_key=api_key= password: ${FAKE}`,
+		`api_key=apiToken="password": ${FAKE}`,
+		`GH_TOKEN=$(cat x)<${FAKE}`,
+	])("the value behind the inner name is masked: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test("a value that only ends like a name is still a value", () => {
+		expect(redact("password=MyPassword=")).toBe(`password=${REDACTED}`);
+		expect(redact("password=MyPassword= next")).toBe(`password=${REDACTED} next`);
+	});
+});
+
+describe("credential values after review", () => {
+	test.each([
+		"password=dev_password: authentication failed",
+		"DB_PASSWORD=prod-db-secret: connection refused",
+		"password=dev-api-key: denied",
+	])("a value that ends like a name before a colon is masked: %s", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain(/=(\S+):/.exec(text)?.[1] ?? "");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`SECRET_KEY=\nS3_ACCESS_KEY="${FAKE}"`,
+		`SECRET_KEY=\nSESSION_COOKIE="${FAKE}"`,
+		`SECRET_KEY=\nOAUTH2_CLIENT_SECRET='${FAKE}'`,
+		`secret_key:\n  dbPassword: "${FAKE}"`,
+		`secret_key:\n  "db_password": "${FAKE}"`,
+		`{secretKey:{dbPassword:'${FAKE}'}}`,
+		`{secretKey:{dbPassword: ${FAKE}}}`,
+		`secret=\n{X-Auth-Token:"${FAKE}"}`,
+		`secret_key:\n  spring.datasource.password: "${FAKE}"`,
+		`access_token="unclosed\nauthorization:\n  "DB1_PASSWORD": "${FAKE}",`,
+	])("an empty or parent field does not take the next field's name: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`apiToken="+${FAKE}`,
+		`apiToken="+${FAKE}"/a`,
+		`password="+my ${FAKE}\nb"`,
+		`run('password=${FAKE}secret=')`,
+		`it was dogs' password="'(${FAKE}"`,
+		`+SECRET_KEY=\n+DB_PASSWORD="${FAKE}"`,
+		`SECRET_KEY=\n#DB_PASSWORD="${FAKE}"`,
+		`.env:1:SECRET_KEY=\n.env:2:DB_PASSWORD="${FAKE}"`,
+		`secret_key: [{password: "${FAKE}"}]`,
+		`SECRET_KEY=;DB_PASSWORD="${FAKE}"`,
+		`SECRET_KEY:\nX-Auth-Token=\${OTHER}${FAKE}`,
+		`SECRET_KEY=\nAuthorization=Bearer Zq1${FAKE};`,
+		`secret="unclosed\napiToken="+${FAKE} next`,
+	])("a value near another name or quote is masked: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		'login failed for password=dev_password: "authentication failed"',
+		'{"log":"bad password=dev_password:"}',
+		'password:\n"dev_password: x"',
+	])("a value that ends like a name before a quote is masked: %j", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("dev_password");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`password=" ${FAKE}"을 쓰세요`,
+		`He said "hi and password="${FAKE_PHRASE}"라고 했다`,
+		`echo dogs' password='${FAKE_PHRASE}'로`,
+	])("a particle right after the closing quote: %s", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(masked).not.toContain(FAKE_PHRASE);
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		`SECRET_KEY=$OTHER_TOKEN"${FAKE}"`,
+		`password=$OTHER_TOKEN"${FAKE}"`,
+		`api_key=$OTHER_TOKEN,${FAKE}`,
+		`GH_TOKEN=$OTHER_TOKEN,"${FAKE}"`,
+		`GH_TOKEN="$OTHER_TOKEN","${FAKE}"`,
+	])("text glued to a reference is masked under every name: %s", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test.each([
+		"  DB_PASSWORD: $(POSTGRES_PASSWORD)",
+		"  GH_TOKEN: $(cat /run/token.txt)",
+		'{"argv":["env","GH_TOKEN=$OTHER_TOKEN","gh","pr"]}',
+		'`GH_TOKEN="$OTHER_TOKEN"`',
+		'GH_TOKEN="$OTHER_TOKEN"을 쓴다',
+		'{GH_TOKEN:"$OTHER_TOKEN",page:2}',
+		'url+"?accessToken="+encodeURIComponent(t)+"&user="+id',
+		`rg 'password="' src\nsrc/a.ts:10: const x = 1\nsrc/b.ts:11: say "hello"`,
+	])("text without a secret stays: %j", (text) => {
+		expect(redact(text)).toBe(text);
+	});
+});
+
+describe("source code under a credential name", () => {
+	test.each([
+		"const AUTH_TOKEN = crypto.randomUUID();",
+		"const DB_PASSWORD = process.env.DB_PASSWORD;",
+		"const apiKey = process.env.API_KEY;",
+		"  apiKey: config.apiKey,",
+		"let SERVICE_TOKEN = Bun.env.SERVICE_TOKEN",
+		"var password = import.meta.env.PASSWORD;",
+		"const api_key = this.options.apiKey;\nnext()",
+		"const DB_PASSWORD = null;",
+		"const secret = await load();",
+	])("an expression that holds no value stays: %s", (text) => {
+		expect(redact(text)).toBe(text);
+	});
+
+	test.each([
+		`const apiKey = process.env.API_KEY ?? "${FAKE}";`,
+		`const apiKey = process.env.API_KEY || "${FAKE}"`,
+		`const apiKey = process.env.API_KEY"${FAKE}"`,
+		`const apiKey = process.env.API_KEY;"${FAKE}"`,
+		`const apiKey = process.env.API_KEY;${FAKE}`,
+		`const TOKEN_KEY_PASSWORD = foo() + "${FAKE}";`,
+		`const AUTH_TOKEN = decode("${FAKE}");`,
+		`const AUTH_TOKEN = decode(\`${FAKE}\`);`,
+		`const AUTH_TOKEN = decode(${FAKE});`,
+		`const AUTH_TOKEN = decode("a, b; c", "${FAKE}");`,
+		`const AUTH_TOKEN = /${FAKE}/;`,
+		`const AUTH_TOKEN = ${"a".repeat(600)} + "${FAKE}";`,
+		`  apiKey: config.apiKey || "${FAKE}",`,
+		`  apiKey: decode("${FAKE}"),`,
+		`const x = 1; DB_PASSWORD=${FAKE}()`,
+		`password: ${FAKE}(x)`,
+		"DB_PASSWORD=hunter2.db_password",
+		"const x = 1; DB_PASSWORD=config.db_password",
+		"apiKey=process.env.hunter2",
+		"const apiKey = config.hunter2;",
+	])("anything more is masked: %s", (text) => {
+		const masked = redact(text);
+		expect(masked).not.toContain("hunter2");
+		expect(masked).not.toContain("config.db_password");
+		expect(redact(masked)).toBe(masked);
+	});
+
+	test("another credential on the same line is still masked", () => {
+		expect(redact(`const apiKey = process.env.API_KEY; const password = "${FAKE}";`)).toBe(
+			`const apiKey = process.env.API_KEY; const password = "${REDACTED}";`,
+		);
+	});
+});
+
+describe("masking repeated quotes and names stays proportional", () => {
+	test.each([
+		'password=" x" ',
+		'say "hi password="my pass" ',
+		'password="abc\n',
+		'password="a api_key="b" ',
+		"GH_TOKEN=$X,y ",
+		"const api_key = foo(a) ",
+		"const api_key = a ",
+	])("%j", (unit) => {
+		const text = unit.repeat(Math.ceil(100_000 / unit.length));
+		const started = cpuNow();
+		redact(text);
+		redact(text + text);
+		expect(cpuNow() - started).toBeLessThan(2_000);
 	});
 });

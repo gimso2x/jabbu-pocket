@@ -1,65 +1,101 @@
-import type { LaneMeta } from "./lane-meta";
-import type { LaneHistoryEntry, LaneReservation, LaneRow, LaneStatus, ReservationState } from "./lane-rows";
+import { type Cell, type Col, col, flag, hidden, type RowOf, Table } from "./table";
 import type { DeliveryState, InboundState, UncertainReason } from "./transitions";
 
-export interface OriginRow {
-	originKey: string;
-	epoch: number;
-	sessionDir: string;
-	updatedAt: number;
-	/** Session file pinned by `/resume-jabbu`; opened instead of the newest session of `sessionDir`. */
-	sessionFile: string | null;
-	/** `provider/model` chosen with `/model-jabbu`; applied every time the omp child opens the session. */
-	model: string | null;
-	/** Thinking level chosen for this conversation; applied like `model`, cleared by `!preset`. */
-	thinking: string | null;
-}
+type Text = string | null;
+type Num = number | null;
 
+export const ORIGINS = new Table("origins", {
+	originKey: col<string>("TEXT PRIMARY KEY"),
+	epoch: col<number>("INTEGER NOT NULL"),
+	sessionDir: col<string>("TEXT NOT NULL"),
+	updatedAt: col<number>("INTEGER NOT NULL"),
+	/** Session file pinned by `/resume-jabbu`; opened instead of the newest session of `sessionDir`. */
+	sessionFile: col<Text>("TEXT"),
+	/** `provider/model` chosen with `/model-jabbu`; applied every time the omp child opens the session. */
+	model: col<Text>("TEXT"),
+	/** Thinking level chosen for this conversation; applied like `model`, cleared by `!preset`. */
+	thinking: col<Text>("TEXT"),
+});
+export type OriginRow = RowOf<typeof ORIGINS>;
 /** Per-origin runtime settings kept across idle release, restarts and `/new-jabbu`. */
 export type OriginSettings = Pick<OriginRow, "model" | "thinking">;
 
-export interface InboundRow {
-	platformMessageId: string;
-	originKey: string;
-	epoch: number;
-	textRef: string;
-	state: InboundState;
-	createdAt: number;
-	dispatchedAt: number | null;
-	opRef: string | null;
+/**
+ * The inbound ledger. `sending` is written right before a prompt or steer; `uncertain` parks an input that may already
+ * have reached the omp child. A ledger without either is rebuilt (`db-sending.ts`).
+ */
+export const INBOUND_COLUMNS = {
+	inboundId: col<number>("INTEGER PRIMARY KEY AUTOINCREMENT"),
+	platformMessageId: col<string>("TEXT NOT NULL UNIQUE"),
+	originKey: col<string>("TEXT NOT NULL REFERENCES origins(origin_key)"),
+	epoch: col<number>("INTEGER NOT NULL"),
+	textRef: col<string>("TEXT NOT NULL"),
+	state: col<InboundState>(`TEXT NOT NULL DEFAULT 'pending'
+		CHECK (state IN ('pending','sending','dispatched','answered','failed_notified','discarded','uncertain'))`),
+	createdAt: col<number>("INTEGER NOT NULL"),
+	dispatchedAt: col<Num>("INTEGER"),
+	opRef: col<Text>("TEXT"),
 	/** omp session `leafId` (entry-id string) read right before dispatch; null when the session had no entries. */
-	entryCursor: string | null;
+	entryCursor: col<Text>("TEXT"),
 	/** Thread the reply goes to (`<channel>:<thread_ts>`); backfilled from platform_message_id for pre-migration rows. */
-	threadRef: string;
+	threadRef: {
+		ddl: "TEXT",
+		read: (cell: Cell, raw: Record<string, Cell>) => (cell ?? raw.platform_message_id) as string,
+		write: (value: string) => value,
+	} satisfies Col<string>,
+	lastEventAt: hidden(col<Num>("INTEGER")),
 	/** User id of the peer bot that wrote this row; null for every owner row (and rows from before the column). */
-	peerUserId: string | null;
+	peerUserId: col<Text>("TEXT"),
 	/** Set while `state` is `uncertain` (and kept after retry/close): why the input was parked, and when. */
-	uncertainReason: UncertainReason | null;
-	uncertainAt: number | null;
+	uncertainReason: col<UncertainReason | null>("TEXT"),
+	uncertainAt: col<Num>("INTEGER"),
 	/** Put in by `jabbu-pocket inject` (`OwnerIngest.injected`), not typed by the owner: never answers an ask card. */
-	injected: boolean;
-}
+	injected: flag,
+	failReason: hidden(col<Text>("TEXT")),
+};
+export const INBOUND = new Table("inbound", { ...INBOUND_COLUMNS, inboundId: hidden(INBOUND_COLUMNS.inboundId) });
+export type InboundRow = RowOf<typeof INBOUND>;
 
-export interface DeliveryRow {
-	deliveryId: number;
-	originKey: string;
-	opRef: string;
-	part: number;
-	threadRef: string;
-	body: string;
-	state: DeliveryState;
-	attempts: number;
-	nextAt: number;
-	redelivered: boolean;
-	createdAt: number;
-	lastError: string | null;
+export const DELIVERIES = new Table("deliveries", {
+	deliveryId: col<number>("INTEGER PRIMARY KEY AUTOINCREMENT"),
+	originKey: col<string>("TEXT NOT NULL"),
+	opRef: col<string>("TEXT NOT NULL"),
+	part: col<number>("INTEGER NOT NULL"),
+	threadRef: col<string>("TEXT NOT NULL"),
+	body: col<string>("TEXT NOT NULL"),
+	state: col<DeliveryState>(`TEXT NOT NULL DEFAULT 'pending'
+		CHECK (state IN ('pending','inflight','confirmed','failed_ambiguous','expired'))`),
+	attempts: col<number>("INTEGER NOT NULL DEFAULT 0"),
+	nextAt: col<number>("INTEGER NOT NULL"),
+	redelivered: flag,
+	createdAt: col<number>("INTEGER NOT NULL"),
+	lastError: col<Text>("TEXT"),
 	/** Messages of this row already posted before a rate limit cut the send (resume skips them); 0 when none. */
-	sentParts: number;
+	sentParts: col<number>("INTEGER", 0),
 	/** Top-level answer cut after part 1: the ts parts 2+ reply under. */
-	replyTs: string | null;
+	replyTs: col<Text>("TEXT"),
 	/** The one automatic resend after a verified absence was written before posting again. */
-	autoResent: boolean;
-}
+	autoResent: flag,
+	expiredHandedAt: hidden(col<Num>("INTEGER")),
+});
+export type DeliveryRow = RowOf<typeof DELIVERIES>;
+
+/** Work lane board posts (`LaneBoardStore`). */
+export const BOARD_POSTS = new Table("board_posts", {
+	id: col<number>("INTEGER PRIMARY KEY"),
+	channel: col<string>("TEXT NOT NULL"),
+	authorOrigin: col<string>("TEXT NOT NULL"),
+	authorLabel: col<string>("TEXT NOT NULL"),
+	text: col<string>("TEXT NOT NULL"),
+	replyTo: col<number | null>("INTEGER"),
+	/** Lane names the author called (empty = none); stored as a JSON array, NULL when empty. Only NULL reads as none. */
+	mentions: {
+		ddl: "TEXT",
+		read: (cell: Cell) => (cell === null ? [] : JSON.parse(cell as string)) as string[],
+		write: (names: readonly string[]) => (names.length === 0 ? null : JSON.stringify(names)),
+	} satisfies Col<string[]>,
+	createdAt: col<number>("INTEGER NOT NULL"),
+});
 
 /** One ledger row a recall search may quote: an owner message (`inbound`) or a confirmed bot answer (`delivery`). */
 export interface RecallCandidate {
@@ -71,190 +107,42 @@ export interface RecallCandidate {
 	opRef: string | null;
 }
 
-/** start: a new agent (a resume that starts one too) · followup: a prompt to a running one · remind: the sweep's nudge. */
-type WorkerPromptKind = "start" | "followup" | "remind";
-
 /** One prompt a worker took; `host` null = the local machine. */
 export interface WorkerPromptInput {
 	host: string | null;
 	agent: string;
-	kind: WorkerPromptKind;
+	/** start: a new agent (a resume that starts one too) · followup: a prompt to a running one · remind: the sweep's nudge. */
+	kind: "start" | "followup" | "remind";
 	/** The prompt as sent; only its masked preview is stored. */
 	text: string;
 	originKey: string | null;
 }
 
-export interface LaneSql {
-	name: string;
-	title: string;
-	thread_ref: string;
-	origin_key: string;
-	cwd: string;
-	session_dir: string;
-	status: LaneStatus;
-	history: string;
-	meta: string;
-	created_at: number;
-	updated_at: number;
-}
-
-export const toLane = (r: LaneSql): LaneRow => ({
-	name: r.name,
-	title: r.title,
-	threadRef: r.thread_ref,
-	originKey: r.origin_key,
-	cwd: r.cwd,
-	sessionDir: r.session_dir,
-	status: r.status,
-	history: JSON.parse(r.history) as LaneHistoryEntry[],
-	meta: JSON.parse(r.meta) as LaneMeta,
-	createdAt: r.created_at,
-	updatedAt: r.updated_at,
-});
-
-export interface LaneReservationSql {
-	id: number;
-	origin_key: string;
-	thread_ref: string;
-	repo: string;
-	after_json: string;
-	start_args_json: string;
-	state: ReservationState;
-	notice: string | null;
-	lane_name: string | null;
-	created_at: number;
-	expires_at: number;
-}
-
-export const toLaneReservation = (r: LaneReservationSql): LaneReservation => ({
-	id: r.id,
-	originKey: r.origin_key,
-	threadRef: r.thread_ref,
-	repo: r.repo,
-	after: JSON.parse(r.after_json) as string[],
-	startArgs: JSON.parse(r.start_args_json) as Record<string, unknown>,
-	state: r.state,
-	notice: r.notice,
-	laneName: r.lane_name,
-	createdAt: r.created_at,
-	expiresAt: r.expires_at,
-});
-
-type ApprovalStatus = "pending" | "approved" | "denied" | "expired" | "replied";
-
-export interface ApprovalRow {
-	approvalId: string;
-	channel: string;
-	messageTs: string;
-	status: ApprovalStatus;
-	originKey: string | null;
-	originThreadRef: string | null;
-	replyTs: string | null;
-	replyText: string | null;
+/**
+ * Approval card ledger. `originKey`/`originThreadRef` map a card back to the conversation that asked (NULL on rows
+ * from before the mapping existed), `replyTs`/`replyText` hold the owner's thread reply that settled it as `replied`.
+ * `detailJson` holds the card's redacted, cut structured sections and `cardUrl`/`originUrl` the card and asking-thread
+ * permalinks, for the dashboard (all NULL on older rows, when absent or when the permalink lookup failed).
+ */
+export const APPROVALS = new Table("approvals", {
+	approvalId: col<string>("TEXT PRIMARY KEY"),
+	channel: col<string>("TEXT NOT NULL"),
+	messageTs: col<string>("TEXT NOT NULL"),
 	/** The request text as the card shows it (redacted, cut). */
-	summary: string;
-	/** `<channel>:<ts>` of the card's mirror in the asking thread; null without one (and on older rows). */
-	mirrorRef: string | null;
-}
-
-export interface ApprovalSql {
-	approval_id: string;
-	channel: string;
-	message_ts: string;
-	status: ApprovalStatus;
-	origin_key: string | null;
-	origin_thread_ref: string | null;
-	reply_ts: string | null;
-	reply_text: string | null;
-	summary: string;
-	mirror_ref: string | null;
-}
-
-export interface OriginSql {
-	origin_key: string;
-	epoch: number;
-	session_dir: string;
-	updated_at: number;
-	session_file: string | null;
-	model: string | null;
-	thinking: string | null;
-}
-export interface InboundSql {
-	platform_message_id: string;
-	origin_key: string;
-	epoch: number;
-	text_ref: string;
-	state: InboundState;
-	created_at: number;
-	dispatched_at: number | null;
-	op_ref: string | null;
-	entry_cursor: string | null;
-	thread_ref: string | null;
-	peer_user_id: string | null;
-	uncertain_reason: UncertainReason | null;
-	uncertain_at: number | null;
-	/** Absent on a read-only handle of a ledger the daemon has not migrated yet. */
-	injected?: number;
-}
-export interface DeliverySql {
-	delivery_id: number;
-	origin_key: string;
-	op_ref: string;
-	part: number;
-	thread_ref: string;
-	body: string;
-	state: DeliveryState;
-	attempts: number;
-	next_at: number;
-	redelivered: number;
-	created_at: number;
-	last_error: string | null;
-	sent_parts: number | null;
-	reply_ts: string | null;
-	auto_resent: number;
-}
-
-export const toOrigin = (r: OriginSql): OriginRow => ({
-	originKey: r.origin_key,
-	epoch: r.epoch,
-	sessionDir: r.session_dir,
-	updatedAt: r.updated_at,
-	sessionFile: r.session_file,
-	model: r.model,
-	thinking: r.thinking,
+	summary: col<string>("TEXT NOT NULL"),
+	status: col<"pending" | "approved" | "denied" | "expired" | "replied">(`TEXT NOT NULL DEFAULT 'pending'
+		CHECK (status IN ('pending','approved','denied','expired','replied'))`),
+	createdAt: hidden(col<number>("INTEGER NOT NULL")),
+	expiresAt: hidden(col<number>("INTEGER NOT NULL")),
+	decidedAt: hidden(col<Num>("INTEGER")),
+	originKey: col<Text>("TEXT"),
+	originThreadRef: col<Text>("TEXT"),
+	replyTs: col<Text>("TEXT"),
+	replyText: col<Text>("TEXT"),
+	detailJson: hidden(col<Text>("TEXT")),
+	cardUrl: hidden(col<Text>("TEXT")),
+	originUrl: hidden(col<Text>("TEXT")),
+	/** `<channel>:<ts>` of the card's mirror in the asking thread (added by `migrate`); null without one. */
+	mirrorRef: col<Text>("TEXT"),
 });
-
-export const toInbound = (r: InboundSql): InboundRow => ({
-	platformMessageId: r.platform_message_id,
-	originKey: r.origin_key,
-	epoch: r.epoch,
-	textRef: r.text_ref,
-	state: r.state,
-	createdAt: r.created_at,
-	dispatchedAt: r.dispatched_at,
-	opRef: r.op_ref,
-	entryCursor: r.entry_cursor,
-	threadRef: r.thread_ref ?? r.platform_message_id,
-	peerUserId: r.peer_user_id ?? null,
-	uncertainReason: r.uncertain_reason ?? null,
-	uncertainAt: r.uncertain_at ?? null,
-	injected: r.injected === 1,
-});
-
-export const toDelivery = (r: DeliverySql): DeliveryRow => ({
-	deliveryId: r.delivery_id,
-	originKey: r.origin_key,
-	opRef: r.op_ref,
-	part: r.part,
-	threadRef: r.thread_ref,
-	body: r.body,
-	state: r.state,
-	attempts: r.attempts,
-	nextAt: r.next_at,
-	redelivered: r.redelivered === 1,
-	createdAt: r.created_at,
-	lastError: r.last_error,
-	sentParts: r.sent_parts ?? 0,
-	replyTs: r.reply_ts,
-	autoResent: r.auto_resent === 1,
-});
+export type ApprovalRow = RowOf<typeof APPROVALS>;

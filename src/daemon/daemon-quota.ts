@@ -21,6 +21,7 @@ import {
 	QUOTA_RECOVERY_CURSOR,
 	QuotaRecoveryTracker,
 	type QuotaReleaseEvent,
+	type RuntimeQuotaHold,
 } from "../ops/quota-recovery";
 import { redact } from "../redact";
 import { type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
@@ -63,14 +64,11 @@ export class DaemonQuotaGate {
 		const cfg = config.quotaGate;
 		this.#ensureLoaded();
 		// Notice keys for holds that are gone would stay forever: drop them. A key survives while any live
-		// hold with the same hit time still covers its origin, so a live hold still notices only once.
+		// hold has its hit time, also when another conversation's error opened it, so a live hold still notices only once.
 		const liveHolds = this.#recovery.listHolds();
 		for (const key of [...this.#holdNoticed]) {
 			const sep = key.lastIndexOf(":");
-			const live = liveHolds.some(
-				(hold) => hold.hitAt === Number(key.slice(sep + 1)) && hold.origins.includes(key.slice(0, sep)),
-			);
-			if (!live) this.#holdNoticed.delete(key);
+			if (!liveHolds.some((hold) => hold.hitAt === Number(key.slice(sep + 1)))) this.#holdNoticed.delete(key);
 		}
 		const now = this.#ctx.clock.now();
 		this.#releaseEvents(this.#recovery.checkLiftsAndExpiry(now, this.#currentLifts(now)));
@@ -218,17 +216,36 @@ export class DaemonQuotaGate {
 		const store = this.#ctx.store;
 		if (store === undefined) return;
 		if (store.listInbound({ originKey: info.originKey, state: "pending" }).length === 0) return;
-		const noticeKey = `${info.originKey}:${recorded.hold.hitAt}`;
+		this.#noticeHold(
+			info.originKey,
+			info.threadRef,
+			recorded.hold,
+			(label) =>
+				`⏸ 공급자 한도(${label})로 대기열을 보류했습니다. 여유 회복이 확인되면 자동 재개합니다(\`!model\`로 즉시 전환 가능).`,
+		);
+	}
+
+	/** An owner message the hold keeps waiting: its conversation is told so, unless this hold was already told there. */
+	noteHeldMessage(originKey: string, threadRef: string): void {
+		const hold = this.#originHold(originKey, this.#ctx.clock.now());
+		if (hold === undefined) return;
+		this.#noticeHold(
+			originKey,
+			threadRef,
+			hold,
+			(label) =>
+				`⏸ 공급자 한도(${label})로 쉬는 중입니다. 글은 보관했고, 한도가 풀리면 자동으로 이어 갑니다(\`!model\`로 바로 바꿀 수 있습니다).`,
+		);
+	}
+
+	/** Posts a hold's notice once per conversation, whichever of its error or a waiting message comes first. */
+	#noticeHold(originKey: string, threadRef: string, hold: RuntimeQuotaHold, textOf: (label: string) => string): void {
+		const noticeKey = `${originKey}:${hold.hitAt}`;
 		if (this.#holdNoticed.has(noticeKey) || this.#holdNoticePending.has(noticeKey)) return;
-		const label = provider === "*" ? "현재 모델" : provider;
 		// The key joins `#holdNoticed` only once the post lands: a failed post must not consume the notice
 		// for the whole hold, and the in-flight set keeps a second error for the same hold from double-posting.
 		this.#holdNoticePending.add(noticeKey);
-		void postThreadNotices(
-			this.#ctx,
-			[info.threadRef],
-			`⏸ 공급자 한도(${label})로 대기열을 보류했습니다. 여유 회복이 확인되면 자동 재개합니다(\`!model\`로 즉시 전환 가능).`,
-		)
+		void postThreadNotices(this.#ctx, [threadRef], textOf(hold.provider === "*" ? "현재 모델" : hold.provider))
 			.then((posted) => {
 				if (posted) this.#holdNoticed.add(noticeKey);
 			})
@@ -237,14 +254,15 @@ export class DaemonQuotaGate {
 
 	/** 해당 대화방의 유효 모델이 런타임 한도 오류 보류 중이면 안내 문구를 반환한다. */
 	holdReasonForOrigin(originKey: string): string | undefined {
-		const config = this.#ctx.options.config;
-		if (config.agent === "agy") return undefined;
+		const hold = this.#originHold(originKey, this.#ctx.clock.now());
+		return hold === undefined ? undefined : this.#recovery.formatOriginHold(hold, this.#ctx.options.config.timezone);
+	}
+
+	#originHold(originKey: string, now: number): RuntimeQuotaHold | undefined {
+		if (this.#ctx.options.config.agent === "agy") return undefined;
 		this.#ensureLoaded();
-		const now = this.#ctx.clock.now();
-		const lifts = this.#currentLifts(now);
 		const provider = effectiveProviderOfOrigin(this.#ctx, originKey);
-		const hold = this.#recovery.holdForProvider(provider, now, lifts, originKey);
-		return hold === undefined ? undefined : this.#recovery.formatOriginHold(hold, config.timezone);
+		return this.#recovery.holdForProvider(provider, now, this.#currentLifts(now), originKey);
 	}
 
 	/** `model`의 프로바이더가 보류 중이고 수동 해제가 없으면 거절 문구를 반환한다.
@@ -258,7 +276,7 @@ export class DaemonQuotaGate {
 		const effective = model ?? config.model;
 		if (config.quotaGate.mode !== "warn") {
 			const hold = this.#gate.checkModel(effective, now, lifts);
-			if (hold !== undefined) return formatHoldRefusal(hold, config.timezone);
+			if (hold !== undefined) return formatHoldRefusal(hold, config.timezone, this.#gate.staleMinutes(now));
 		}
 		const runtimeHold = this.#recovery.holdForProvider(providerOfModel(effective), now, lifts, originKey);
 		return runtimeHold === undefined ? undefined : this.#recovery.formatOriginHold(runtimeHold, config.timezone);

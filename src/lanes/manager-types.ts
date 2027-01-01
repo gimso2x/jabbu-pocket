@@ -17,7 +17,8 @@ import type { AutoLandPolicy } from "./auto-land-policy";
 import type { GateSlot } from "./gate-slot";
 import type { LaneHostOps } from "./host";
 import type { IntegrityInput, IntegrityRefusal, LaneDiffRange } from "./integrity";
-import type { CoreRebaseResult, LandLane } from "./land";
+import type { CoreRebaseResult } from "./land";
+import type { GatedLand } from "./land-gate";
 import type { LaneDiff } from "./lane-diff";
 import type { LaneAttachOutcome } from "./manager-session";
 import type { PrTools } from "./pr";
@@ -36,6 +37,12 @@ export interface SettleOutcome {
 export type LaneCoreRebase =
 	| CoreRebaseResult
 	| { state: "superseded"; status: LaneStatus; oldSha: string; newSha: string };
+
+/**
+ * How far a merge running in this process is: `waiting` changed nothing yet (`멈춰` takes it back), `pr` is in its PR
+ * steps (`멈춰` holds only the merge at their end), `merging` moves the base branch (nothing takes it back).
+ */
+export type LandRun = "waiting" | "pr" | "merging";
 
 /** What a merge or discard request did: `handled` false = the lane was not in a state that takes it (nothing changed). */
 export interface LaneRequestOutcome {
@@ -105,7 +112,7 @@ export interface LaneManagerDeps {
 	/** Whether the repository at `path` is one of `repos` (test seam; default the git common-directory comparison). */
 	repoMatches?: (path: string, repos: readonly string[]) => Promise<boolean>;
 	/** Lands a closed lane (test seam; default `createLaneLander` over real git and `hostOps.removeWorktree`). */
-	land?: LandLane;
+	land?: GatedLand;
 	/** Mentioned on cards that need the owner's decision: one id, or the owner's id on the lane's platform. */
 	ownerUserId?: string | ((platform: ChatPlatform) => string | undefined);
 	/** Whether the lane's session is in a turn (the claiming one still writes its report); landing/discard waits for it. Default: never busy. */

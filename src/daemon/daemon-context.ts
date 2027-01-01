@@ -37,6 +37,8 @@ export interface DaemonContext {
 	readonly requestIdleSweep: () => void;
 	readonly quotaRefusal?: (model: string | undefined, originKey?: string) => string | undefined;
 	readonly isQuotaHeld?: (originKey: string) => boolean;
+	/** An owner message waits behind that hold: its thread is told once per hold. */
+	readonly onQuotaHeldMessage?: (originKey: string, threadRef: string) => void;
 	readonly onQuotaError?: (info: { originKey: string; threadRef: string; model?: string; reason: string }) => void;
 	/** The cut the last `drain_cut` recorded, if any; `drain_cut_status` answers with it for the matching apply stamp. */
 	lastDrainCut?: { applyStamp: string; opRefs: number; approvals: number };

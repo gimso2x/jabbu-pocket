@@ -1,6 +1,17 @@
 import type { OmpDialogAnswerer, OmpDialogRequest, OmpDialogResponse, OmpEvent } from "./driver";
-import { parseDialogRequest } from "./rpc-dialog";
+import { DIALOG_METHODS, parseDialogRequest } from "./rpc-dialog";
+import type { Frame } from "./rpc-frames";
 import { isRecord } from "./type-guards";
+
+/** omp's UI requests that expect no `extension_ui_response`; every other unknown method is cancelled. */
+const NOTICE_METHODS: ReadonlySet<unknown> = new Set([
+	"notify",
+	"setStatus",
+	"setTitle",
+	"setWidget",
+	"set_editor_text",
+	"open_url",
+]);
 
 /**
  * omp's `extension_ui_request` dialogs and local slash commands, read from the decoded frames of one child.
@@ -18,81 +29,66 @@ import { isRecord } from "./type-guards";
  * when there were none.
  */
 export class ExtensionUiTap {
-	readonly #emit: (event: OmpEvent) => void;
-	readonly #reply: (frame: Record<string, unknown>) => void;
-	readonly #answer: OmpDialogAnswerer | undefined;
-	readonly #localCommand: ((id: string, output: string) => void) | undefined;
-	readonly #waiting = new Map<string, AbortController>();
-	readonly #commandOutput: string[] = [];
-	readonly #promptNotices: string[] = [];
-	#inPrompt = false;
+	readonly #waiting = new Map<unknown, AbortController>();
+	#output: string[] = [];
+	/** `notify` messages of the running prompt; undefined between prompts. */
+	#notices: string[] | undefined;
 
 	constructor(
-		emit: (event: OmpEvent) => void,
-		reply: (frame: Record<string, unknown>) => void,
-		answer?: OmpDialogAnswerer,
-		localCommand?: (id: string, output: string) => void,
-	) {
-		this.#emit = emit;
-		this.#reply = reply;
-		this.#answer = answer;
-		this.#localCommand = localCommand;
-	}
+		private readonly emit: (event: OmpEvent) => void,
+		private readonly reply: (frame: Frame) => void,
+		private readonly answer?: OmpDialogAnswerer,
+		private readonly localCommand?: (id: string, output: string) => void,
+	) {}
 
+	/** A prompt starts empty: output from one whose response never arrived is not the next local command's. */
 	beginPrompt(): void {
-		this.#inPrompt = true;
-		// A prompt starts with an empty output buffer, like #promptNotices: output from a prompt whose
-		// response never arrived must not be attributed to the next local command.
-		this.#commandOutput.length = 0;
-		this.#promptNotices.length = 0;
+		this.#output = [];
+		this.#notices = [];
 	}
 
 	endPrompt(): void {
-		this.#inPrompt = false;
-		this.#promptNotices.length = 0;
+		this.#notices = undefined;
 	}
 
-	frame(frame: Record<string, unknown>): void {
-		if (frame.type === "command_output") {
-			if (typeof frame.text === "string") this.#commandOutput.push(frame.text);
+	frame(frame: Frame): void {
+		if (frame.type === "command_output" && typeof frame.text === "string") this.#output.push(frame.text);
+		else if (frame.type === "response" && frame.command === "prompt") this.#promptAnswered(frame);
+		else if (frame.type === "extension_ui_request") this.#request(frame);
+	}
+
+	#promptAnswered({ id, success, data }: Frame): void {
+		const text = (this.#output.length > 0 ? this.#output : (this.#notices ?? [])).join("\n");
+		this.#output = [];
+		this.#notices = undefined;
+		const local = success === true && isRecord(data) && data.agentInvoked === false;
+		if (local && typeof id === "string") this.localCommand?.(id, text);
+	}
+
+	#request(frame: Frame): void {
+		const { method, id, targetId, message } = frame;
+		this.emit({ type: "extension_ui_request", method, id });
+		if (method === "cancel" && typeof targetId === "string") {
+			this.#waiting.get(targetId)?.abort();
+			this.#waiting.delete(targetId);
 			return;
 		}
-		if (frame.type === "response") {
-			if (frame.command !== "prompt") return;
-			const output = this.#commandOutput.splice(0);
-			const notices = this.#promptNotices.splice(0);
-			this.#inPrompt = false;
-			const local = frame.success === true && isRecord(frame.data) && frame.data.agentInvoked === false;
-			if (local && typeof frame.id === "string")
-				this.#localCommand?.(frame.id, (output.length > 0 ? output : notices).join("\n"));
-			return;
-		}
-		if (frame.type !== "extension_ui_request") return;
-		this.#emit({ type: "extension_ui_request", method: frame.method, id: frame.id });
-		if (frame.method === "cancel" && typeof frame.targetId === "string") {
-			this.#waiting.get(frame.targetId)?.abort();
-			this.#waiting.delete(frame.targetId);
-			return;
-		}
-		if (frame.method === "notify" && this.#inPrompt && typeof frame.message === "string" && frame.message !== "")
-			this.#promptNotices.push(frame.message);
-		if (typeof frame.method !== "string" || NOTICE_METHODS.has(frame.method)) return;
-		if (!DIALOG_METHODS.has(frame.method)) {
-			if (typeof frame.id === "string") this.#reply({ type: "extension_ui_response", id: frame.id, cancelled: true });
-			return;
-		}
-		const answer = this.#answer;
-		const request = answer === undefined ? undefined : parseDialogRequest(frame);
+		if (method === "notify" && typeof message === "string" && message !== "") this.#notices?.push(message);
+		if (typeof method !== "string" || NOTICE_METHODS.has(method)) return;
+		const { answer } = this;
+		const request = answer && parseDialogRequest(frame);
+		const respond = (response: object) => this.reply({ type: "extension_ui_response", id, ...response });
 		if (answer === undefined || request === undefined) {
-			this.#reply({ type: "extension_ui_response", id: frame.id, cancelled: true });
+			if (DIALOG_METHODS.has(method) || typeof id === "string") respond({ cancelled: true });
 			return;
 		}
 		const controller = new AbortController();
-		this.#waiting.set(request.id, controller);
-		void answerDialog(answer, request, controller.signal).then((response) => {
-			if (controller.signal.aborted) return; // omp already settled it; a late answer must not land
-			this.#waiting.delete(request.id);
-			this.#reply({ type: "extension_ui_response", id: request.id, ...response });
+		this.#waiting.set(id, controller);
+		const { signal } = controller;
+		void answerDialog(answer, request, signal).then((response) => {
+			if (signal.aborted) return; // omp already settled it; a late answer must not land
+			this.#waiting.delete(id);
+			respond(response);
 		});
 	}
 
@@ -103,8 +99,7 @@ export class ExtensionUiTap {
 
 	/** The child is gone: nobody reads an answer anymore, so close the cards still waiting. */
 	close(): void {
-		this.#inPrompt = false;
-		this.#promptNotices.length = 0;
+		this.#notices = undefined;
 		for (const controller of this.#waiting.values()) controller.abort();
 		this.#waiting.clear();
 	}
@@ -122,16 +117,3 @@ async function answerDialog(
 		return { cancelled: true };
 	}
 }
-
-/** Dialogs only a person can answer: the owner through `answerDialog`, else cancelled at once instead of hanging the turn. */
-export const DIALOG_METHODS: ReadonlySet<string> = new Set(["select", "confirm", "input", "editor", "ask", "form"]);
-
-/** omp's UI requests that expect no `extension_ui_response`; every other unknown method is cancelled. */
-const NOTICE_METHODS: ReadonlySet<string> = new Set([
-	"notify",
-	"setStatus",
-	"setTitle",
-	"setWidget",
-	"set_editor_text",
-	"open_url",
-]);

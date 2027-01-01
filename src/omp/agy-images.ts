@@ -2,6 +2,7 @@ import { open, realpath, stat } from "node:fs/promises";
 import { sniffImageMime } from "../channel/attachments";
 import { type FenceMark, fenceCloses, fenceOpen } from "../channel/fence";
 import type { Logger } from "../log";
+import { unmaskHomePath } from "../redact-home";
 import { isInside } from "../safety/inside";
 
 /*
@@ -68,7 +69,8 @@ function notedImagePaths(text: string): string[] {
 async function readImage(path: string, root: string): Promise<{ block: AcpImageBlock; bytes: number } | SkipReason> {
 	let real: string;
 	try {
-		real = await realpath(path);
+		// The ledger stores the text with the home masked (`~/…`).
+		real = await realpath(unmaskHomePath(path));
 	} catch {
 		return "missing";
 	}

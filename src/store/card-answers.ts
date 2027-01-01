@@ -42,7 +42,7 @@ export function judgeCardAnswer(
 	value: string,
 	now: number,
 ): CardAnswerVerdict {
-	return db.transaction((): CardAnswerVerdict => {
+	const judge = (): CardAnswerVerdict => {
 		if (db.query("SELECT 1 FROM card_answers WHERE card_id = ? AND answer_id = ?").get(cardId, answerId)) {
 			return { kind: "duplicate" };
 		}
@@ -53,10 +53,17 @@ export function judgeCardAnswer(
 			)
 			.get(cardId) as { value: string } | null;
 		const settled = last?.value ?? status;
-		if (settled === value) return { kind: "duplicate" };
-		insertCardAnswer(db, "conflict", cardId, answerId, value, now);
-		return { kind: "conflict", settled };
-	})();
+		return settled === value ? { kind: "duplicate" } : { kind: "conflict", settled };
+	};
+	const verdict = judge();
+	// Only a conflict writes, so only it takes the write lock and judges again under it.
+	if (verdict.kind !== "conflict") return verdict;
+	const write = db.transaction((): CardAnswerVerdict => {
+		const locked = judge();
+		if (locked.kind === "conflict") insertCardAnswer(db, "conflict", cardId, answerId, value, now);
+		return locked;
+	});
+	return write.immediate();
 }
 
 /** Idempotent on `(cardId, answerId)`. `value` must already be redacted. */

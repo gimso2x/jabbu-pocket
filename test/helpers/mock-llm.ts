@@ -8,13 +8,14 @@
  *   answers with one text line. Arguments may nest another `[[tool:…]]` (brace-matched, strings respected).
  * - `[[sleep:MS]]` — delays the first response to that message (interrupt tests). Responses after the model already
  *   answered it (e.g. the one that follows a steer) are not delayed again.
- * - `[[usage:PROMPT:CACHED]]` — the first response to that message (and only a request that offers tools, so not a
- *   compaction summary) reports `PROMPT` input tokens of which `CACHED` came from the cache; omp compacts a session
- *   whose reported context passes `compaction.thresholdTokens`. Every other response reports a tiny usage.
+ * - `[[usage:PROMPT:CACHED]]` — the first response to that message reports `PROMPT` input tokens of which `CACHED`
+ *   came from the cache; omp compacts a session whose reported context passes `compaction.thresholdTokens`. Every
+ *   other response reports a tiny usage.
  * - `[[error:STATUS MESSAGE]]` — every response to that message is HTTP `STATUS` with an OpenAI-style error body
  *   carrying `MESSAGE`, so the turn ends in the provider error omp reports (failure classification tests).
  * The plan always counts from the LAST user message carrying a script, so steer/reminder messages that arrive in
- * between never break the tool sequence. A user message without a script gets `MOCK_PLAIN_REPLY`.
+ * between never break the tool sequence. A user message without a script gets `MOCK_PLAIN_REPLY`, and so does any
+ * request that offers no tools (omp's compaction summary quotes the script; its errors still apply).
  */
 
 import { isRecord } from "../../src/omp/type-guards";
@@ -115,12 +116,14 @@ export function toolSteps(text: string): MockToolStep[] {
 }
 
 /** Next reply for a chat history, following the script of the last scripted user message. */
-export function planReply(messages: MockChatMessage[]): MockPlan {
+export function planReply(messages: MockChatMessage[], offersTools: boolean): MockPlan {
 	let at = messages.findLastIndex((m) => m.role === "user" && SCRIPT.test(textOf(m.content)));
 	if (at < 0) at = messages.findLastIndex((m) => m.role === "user");
 	const user = at >= 0 ? textOf(messages[at]?.content) : "";
 	const failure = /\[\[error:(\d{3}) ([^\]]*)\]\]/.exec(user);
 	if (failure) return { error: { status: Number(failure[1]), message: failure[2] ?? "" }, sleepMs: 0 };
+	// No tools offered: omp's compaction summary, which quotes the script. A tool call there is an empty summary.
+	if (!offersTools) return { text: MOCK_PLAIN_REPLY, sleepMs: 0 };
 	const steps = toolSteps(user);
 	const after = messages.slice(at + 1);
 	const answered = after.some((m) => m.role === "assistant");
@@ -162,7 +165,7 @@ export function startMockLlm(): MockLlm {
 				isRecord(body) && Array.isArray(body.tools)
 					? body.tools.map((t: unknown) => (isRecord(t) && isRecord(t.function) ? String(t.function.name) : String(t)))
 					: [];
-			const plan = planReply(messages);
+			const plan = planReply(messages, tools.length > 0);
 			const sizes: MockRequestSizes = {
 				body: Buffer.byteLength(JSON.stringify(body)),
 				system: messages

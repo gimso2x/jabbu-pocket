@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { insertInto } from "./table";
 
 /**
  * The incident counter shared by `alert_incidents` (Store owner-notice suppression) and `monitor_incidents`
@@ -60,41 +61,27 @@ export function countIncident(
 ): IncidentDecision {
 	const keyCol = KEY_COLUMN[table];
 	const signature = incidentSignature(key, sign);
-	return db.transaction((): IncidentDecision => {
-		const row = db
-			.query(`SELECT status, count, first_at, alerted_at FROM ${table} WHERE ${keyCol} = ? AND signature = ?`)
-			.get(key, signature) as {
-			status: "alerted" | "resolved";
-			count: number;
-			first_at: number;
-			alerted_at: number;
-		} | null;
-		const standing = row !== null && row.status === "alerted";
-		if (row === null) {
+	const write = db.transaction((): IncidentDecision => {
+		const known = db
+			.query(
+				`SELECT status, count, first_at AS firstAt, alerted_at AS alertedAt FROM ${table} WHERE ${keyCol} = ? AND signature = ?`,
+			)
+			.get(key, signature) as { status: string; count: number; firstAt: number; alertedAt: number } | null;
+		const open = known?.status === "alerted" ? known : null;
+		const notify = open === null || now - open.alertedAt >= repeatMs;
+		const count = (open?.count ?? 0) + 1;
+		const firstAt = open?.firstAt ?? now;
+		const alertedAt = notify ? now : open.alertedAt;
+		// No upsert: one that ends in an update still uses up an incident id.
+		if (known === null)
+			insertInto(db, table, { [keyCol]: key, signature, status: "alerted", count, firstAt, lastAt: now, alertedAt });
+		else
 			db.query(
-				`INSERT INTO ${table} (${keyCol}, signature, status, count, first_at, last_at, alerted_at) VALUES (?, ?, 'alerted', 1, ?, ?, ?)`,
-			).run(key, signature, now, now, now);
-			return { notify: true, count: 1, firstAt: now, standing };
-		}
-		if (row.status === "resolved") {
-			db.query(
-				`UPDATE ${table} SET status = 'alerted', count = 1, first_at = ?, last_at = ?, alerted_at = ? WHERE ${keyCol} = ? AND signature = ?`,
-			).run(now, now, now, key, signature);
-			return { notify: true, count: 1, firstAt: now, standing };
-		}
-		if (now - row.alerted_at < repeatMs) {
-			db.query(`UPDATE ${table} SET count = count + 1, last_at = ? WHERE ${keyCol} = ? AND signature = ?`).run(
-				now,
-				key,
-				signature,
-			);
-			return { notify: false, count: row.count + 1, firstAt: row.first_at, standing };
-		}
-		db.query(
-			`UPDATE ${table} SET count = count + 1, last_at = ?, alerted_at = ? WHERE ${keyCol} = ? AND signature = ?`,
-		).run(now, now, key, signature);
-		return { notify: true, count: row.count + 1, firstAt: row.first_at, standing };
-	})();
+				`UPDATE ${table} SET status = 'alerted', count = ?, first_at = ?, last_at = ?, alerted_at = ? WHERE ${keyCol} = ? AND signature = ?`,
+			).run(count, firstAt, now, alertedAt, key, signature);
+		return { notify, count, firstAt, standing: open !== null };
+	});
+	return write.immediate();
 }
 
 /**

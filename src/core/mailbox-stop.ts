@@ -5,9 +5,9 @@ import { CUT_TURN_ENDED_TEXT } from "./mailbox-notices";
 import { type MailboxDeps, originalIdOf } from "./mailbox-types";
 import { CONTINUE_ID_PREFIX, parseCommand } from "./types";
 
-/** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
+/** The raw Discord snowflake inside a plain `<channel>:<snowflake>` id or a slash command's `slash:<interaction id>` (a resumed `cut-` row by its original id); `undefined` for handoffs, lanes, web ids — and for edited rows, whose `#edit:` time is not a snowflake. */
 function snowflakeOf(platformMessageId: string): bigint | undefined {
-	const [, flake] = /^(?:cut-)?\d+:(\d+)$/.exec(platformMessageId) ?? [];
+	const [, flake] = /^(?:cut-)?(?:\d+|slash):(\d+)$/.exec(platformMessageId) ?? [];
 	if (flake === undefined) return undefined;
 	try {
 		return BigInt(flake);
@@ -17,10 +17,11 @@ function snowflakeOf(platformMessageId: string): bigint | undefined {
 }
 
 /**
- * Rows whose id carries no Discord snowflake, so `sentAt` can never know when they were sent: web (`w_<hex>:<rowid>`),
- * lane steer/parent (`lane:<name>:…`) and slash commands (`slash:<channel>:<hex>`). Their only time is ingest time
- * (`inbound.created_at`). Discord-derived ids (`<channel>:<snowflake>`, `cut-…`, `#edit:…`, `#handoff`) are excluded:
- * their send time comes from the snowflake, or stays unknown by design — never from ingest time.
+ * Rows whose id may carry no Discord snowflake, so their only time can be ingest time (`inbound.created_at`): web
+ * (`w_<hex>:<rowid>`), lane steer/parent (`lane:<name>:…`) and the commands the bot queues itself
+ * (`slash:<channel>:<hex>`; an owner's slash command is `slash:<interaction id>` and `sentAt` knows it). Discord-derived
+ * ids (`<channel>:<snowflake>`, `cut-…`, `#edit:…`, `#handoff`) are excluded: their send time comes from the snowflake,
+ * or stays unknown by design — never from ingest time.
  */
 function liveOnlyId(platformMessageId: string): boolean {
 	return (
@@ -32,7 +33,7 @@ function liveOnlyId(platformMessageId: string): boolean {
 
 /**
  * Whether a row was sent after the `!stop` (both send times known and strictly later); unknown times never count as
- * later. A row with no send time but a live-only id falls back to its ingest time (`createdAtOf`), so a web/lane/slash
+ * later. A row with no send time but a live-only id falls back to its ingest time (`createdAtOf`), so a web or lane
  * turn is not killed by a stop sent before it. The stop's own time NEVER falls back: a late-read stop's arrival time
  * would make it look fresh and resurrect the #1412 bug — an unknown stop time means the stop applies.
  */
@@ -140,17 +141,24 @@ export function lateNewScope(
 	row: InboundRow,
 	turnRootId: string | undefined,
 ): { turnLater: boolean; keep: Set<string> } {
-	// Rows with no send time (web, lane steer, slash) fall back to ingest time, like `!stop` — never the `/new`'s own.
+	// Rows with no send time (web, lane steer, the bot's own commands) fall back to ingest time, like `!stop` — never the `/new`'s own.
 	const createdAtOf = (id: string): number | undefined => deps.store.getInbound(id)?.createdAt;
 	const askedAfterNew = askedAfterOf(
 		readCancelWatermark(deps.store, deps.originKey),
 		sentAfterOf(deps.sentAt, row.platformMessageId, createdAtOf),
 	);
+	// A slash command is recorded after its `✓` reply: one sent before the `/new` but recorded after it was sent is
+	// not dropped either, since the owner saw it accepted.
+	const newSentAt = deps.sentAt?.(row.platformMessageId);
+	const recordedAfterNew = (id: string): boolean =>
+		newSentAt !== undefined && id.startsWith("slash:") && (createdAtOf(id) ?? newSentAt) > newSentAt;
 	const pending = deps.store.listInbound({ originKey: deps.originKey, state: "pending" });
 	return {
 		turnLater: turnRootId !== undefined && askedAfterNew(turnRootId),
 		keep: new Set(
-			pending.map((p) => p.platformMessageId).filter((id) => id !== row.platformMessageId && askedAfterNew(id)),
+			pending
+				.map((p) => p.platformMessageId)
+				.filter((id) => id !== row.platformMessageId && (askedAfterNew(id) || recordedAfterNew(id))),
 		),
 	};
 }
@@ -313,8 +321,8 @@ export function recordCancelWatermark(
 
 /**
  * True when `platformMessageId` carries a platform send time and was NOT sent strictly after `watermark.id`.
- * Live-only rows without platform send times (`lane:`, `w_`, `slash:`, `monitor:`, `inject`) are never dropped, nor is
- * an exempt row or its `cut-` resume after a restart.
+ * Live-only rows without platform send times (`lane:`, `w_`, `monitor:`, `inject`) are never dropped, nor is a slash
+ * command (`slash:`, whatever its time), an exempt row or its `cut-` resume after a restart.
  */
 export function isCancelledByWatermark(
 	sentAt: MailboxDeps["sentAt"],
@@ -324,7 +332,7 @@ export function isCancelledByWatermark(
 	if (watermark === undefined || platformMessageId === watermark.id) return false;
 	if (!hasPlatformSendTime(sentAt, watermark.id) || !hasPlatformSendTime(sentAt, platformMessageId)) return false;
 	const original = originalIdOf(platformMessageId);
-	if (watermark.exempt?.some(({ id }) => id === original)) return false;
+	if (original.startsWith("slash:") || watermark.exempt?.some(({ id }) => id === original)) return false;
 	return !sentAfterOf(sentAt, watermark.id)(platformMessageId);
 }
 

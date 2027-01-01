@@ -11,9 +11,9 @@ import { unansweredRemedies } from "./integrity-approval";
 import type { LaneAttachOutcome } from "./manager-session";
 import { detachSummary } from "./manager-text";
 import { editCard, ownerOf, postInThread, postInThreadWith } from "./manager-thread-io";
-import type { LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
+import type { LandRun, LaneManagerDeps, LaneRequestOutcome } from "./manager-types";
 import { nextGuardOnResume } from "./proof-card-guard";
-import { isCoreSteerId, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
+import { answersLane, isCoreSteerId, landRequested, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
 import { buildNotDonePrompt } from "./trigger";
 import { defaultGit } from "./verify";
 
@@ -21,6 +21,7 @@ import { defaultGit } from "./verify";
 export interface LifecycleCtx {
 	deps: LaneManagerDeps;
 	landing: Set<string>;
+	landRuns: ReadonlyMap<string, LandRun>;
 	attaching: Set<string>;
 	discarding: ReadonlySet<string>;
 	patchLand(name: string, patch: Partial<LaneLand>, entry?: { event: string; detail?: string; sha?: string }): LaneRow;
@@ -109,24 +110,27 @@ export class LifecycleHost {
 
 	/**
 	 * `멈춰` on a closed lane: it has no turn to stop, only its merge is held. A landing whose merge has not begun — one
-	 * waiting for the lane's turn, whoever asked for it, or a pull request waiting for its CI — is withdrawn and the card
-	 * asks again; a PR run in this process reads that before it merges (`landWithdrawn`). The PR stays open, and
-	 * `머지해` or the button goes on from the saved step. A merge that has begun is only reported.
+	 * waiting for the lane's turn or still preparing in this process (`LandRun`), whoever asked for it, or a pull request
+	 * waiting for its CI — is withdrawn and the card asks again; the run reads that right before it changes anything. The
+	 * PR stays open, and `머지해` or the button goes on from the saved step. A merge that has begun is only reported.
 	 */
 	async #holdLanding(lane: LaneRow): Promise<LaneRequestOutcome> {
-		const { deps, landing } = this.#ctx;
+		const { deps, landing, landRuns } = this.#ctx;
 		const { name } = lane;
 		const land = lane.meta.land;
 		if (land === undefined || (land.state !== "pending" && land.state !== "blocked" && land.state !== "pr-open"))
 			return { handled: false, text: "이 레인은 이미 완료(closed)되어 멈출 턴이 없습니다." };
 		const step = land.prLand?.step;
 		const begun = land.preSha !== undefined || step === "merging" || step === "merged" || step === "synced";
-		if ((begun && land.state !== "blocked") || (landing.has(name) && land.mode !== "pr"))
+		const run = landRuns.get(name);
+		// In `landing` without a run: a close or a publish, which has no merge request to take back.
+		const other = run === undefined && landing.has(name) && land.mode !== "pr";
+		if ((begun && land.state !== "blocked") || run === "merging" || other)
 			return { handled: false, text: "머지가 이미 진행 중이라 보류하지 못했습니다." };
 		const prOpen = land.state === "pr-open";
 		// A PR landing of this process that is still opening its PR ends that step; only its merge is held.
-		const opening = !prOpen && landing.has(name);
-		const withdrawn = prOpen || land.requestedBy !== undefined;
+		const opening = !prOpen && run === "pr";
+		const withdrawn = landRequested(land);
 		if (land.autoLandHeld === undefined || withdrawn || land.cardTs === undefined) {
 			// Before the card is up the hold itself keeps the auto-merge away; an owner-approved hold would let a PR through.
 			const autoLandHeld = land.cardTs === undefined ? OWNER_PAUSE_HELD : (land.autoLandHeld ?? OWNER_PAUSE_HELD);
@@ -180,7 +184,7 @@ export class LifecycleHost {
 		// A held owner message answers a pending claim as `onOwnerMessage` would: back to working, claim void.
 		const answered = store
 			.listInbound({ originKey: lane.originKey, state: "pending" })
-			.some((row) => !isCoreSteerId(row.platformMessageId));
+			.some((row) => !isCoreSteerId(row.platformMessageId) && answersLane(row.textRef));
 		const unanswered = lane.meta.pausedBy === "integrity-unanswered";
 		const from = lane.meta.pausedFrom;
 		const back: LaneStatus =

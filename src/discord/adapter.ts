@@ -42,7 +42,15 @@ import {
 	STATUS_MIN_INTERVAL_MS,
 	withoutRedeliveredMark,
 } from "../channel/text";
-import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, FateOf, IngestOutcome } from "../channel/types";
+import type {
+	AdapterClock,
+	CoreSink,
+	DeliveryItem,
+	DeliverySource,
+	FateOf,
+	IngestOutcome,
+	StatusStart,
+} from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
 import {
 	EDIT_MARKER,
@@ -73,7 +81,7 @@ import { markSeenMessage, seedBackfillTarget, seedOwnerThreads } from "./backfil
 import type { DiscordEmbed } from "./card";
 import { type Destination, type DiscordChannel, isThreadChannel, PUBLIC_THREAD, THREAD_EXISTS } from "./channel";
 import { ChatThreadStatus } from "./chat-thread-status";
-import { isKnownThread, throwIfThreadDeleted } from "./deleted-thread";
+import { isKnownThread, isThreadGone, throwIfThreadDeleted } from "./deleted-thread";
 import { backfillEditAt, EDIT_WINDOW_MS, isUnrecordedBackfillEdit } from "./edit-window";
 import { toDiscordEmoji } from "./emoji";
 import { CLOCK_SKEW_MS, holdsSameBody, lookupPostedMessage } from "./history-match";
@@ -128,6 +136,8 @@ const DEFERRED_UPDATE_MESSAGE = 6;
 const EPHEMERAL = 64;
 /** The ephemeral line after a click that was acknowledged but could not be carried out. */
 const ACTION_FAILURE_TEXT = "버튼을 처리하지 못했습니다 — 다시 눌러 주세요";
+/** Ephemeral answer when a button click comes from a server outside `channels.discord.guildIds`. */
+const ACTION_GUILD_DENIED_TEXT = "이 서버에서는 버튼 요청을 받지 않습니다";
 /** Messages whose refused-thread notice was posted; the set is emptied past this. */
 const THREAD_NOTICE_MEMORY = 1000;
 /** Characters of the replied-to post put in the prompt's context line. */
@@ -592,6 +602,7 @@ export class DiscordAdapter implements ChannelAdapter {
 					clock: this.#clock,
 					log: this.#log,
 					ownerUserId: this.#owner,
+					guildIds: () => this.#guildIds,
 				},
 				interaction,
 			);
@@ -612,6 +623,15 @@ export class DiscordAdapter implements ChannelAdapter {
 			if (!isOwner(userId, this.#owner)) {
 				this.#log.warn("action_denied", { user: userId });
 				await respond({ type: CHANNEL_MESSAGE, data: { content: DENIED_TEXT, flags: EPHEMERAL } });
+				return;
+			}
+			if (
+				interaction.guild_id !== undefined &&
+				this.#guildIds !== undefined &&
+				!this.#guildIds.has(interaction.guild_id)
+			) {
+				this.#log.warn("action_guild_denied", { guild: interaction.guild_id, id: interaction.id });
+				await respond({ type: CHANNEL_MESSAGE, data: { content: ACTION_GUILD_DENIED_TEXT, flags: EPHEMERAL } });
 				return;
 			}
 			const customId = interaction.data?.custom_id;
@@ -928,7 +948,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
 				rowId: recorded.platformMessageId,
 				showStatus,
-				typing: showStatus,
+				typing: showStatus !== false,
 			}),
 		);
 	}
@@ -975,7 +995,7 @@ export class DiscordAdapter implements ChannelAdapter {
 			this.#beginStatus(recorded.threadRef, thread.channel, thread.threadTs, spot, originKey, {
 				rowId: recorded.platformMessageId,
 				showStatus,
-				typing: showStatus,
+				typing: showStatus !== false,
 			}),
 		);
 	}
@@ -1166,8 +1186,12 @@ export class DiscordAdapter implements ChannelAdapter {
 					return this.#beginStatus(ref, root.channel, root.threadTs, spot, originKey, {
 						rowId: threadRefOf(conversationId, event.id),
 						showStatus,
-						typing: showStatus,
+						typing: showStatus !== false,
 					});
+				},
+				{
+					gone: (ref, originKey) => isThreadGone(this.#port, this.#core, ref, originKey),
+					notice: (notice) => this.#postText(event.channel_id, event.id, notice, "card_reply_notice_failed"),
 				},
 			);
 			if (settled === undefined) continue;
@@ -1190,17 +1214,19 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	/** Registers the thread before any await, so a delivery finishing it meanwhile waits for `setup`. `typing`: an owner
-	 * message whose turn shows its status also gets the typing indicator (a peer's never does). */
+	 * message whose turn shows its status also gets the typing indicator (a peer's never does), both with its turn when
+	 * the status comes `"later"`. */
 	#beginStatus(
 		threadRef: string,
 		conversationId: string,
 		root: string,
 		spot: MessageSpot,
 		originKey: string,
-		options: { rowId: string; showStatus: boolean; typing?: boolean },
+		options: { rowId: string; showStatus: StatusStart; typing?: boolean },
 	): Promise<void> {
-		const typing = options.typing === true ? this.#startTyping(threadRef, conversationId, root) : undefined;
-		const status = options.showStatus ? this.#threadStatus.set(threadRef, conversationId, root, "working") : undefined;
+		const now = options.showStatus === true;
+		const typing = now && options.typing === true ? this.#startTyping(threadRef, conversationId, root) : undefined;
+		const status = now ? this.#threadStatus.set(threadRef, conversationId, root, "working") : undefined;
 		const setup = this.#status.begin(threadRef, originKey, {
 			channel: conversationId,
 			root,

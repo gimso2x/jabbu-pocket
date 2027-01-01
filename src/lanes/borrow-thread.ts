@@ -4,8 +4,10 @@ import { GRAMMAR, parseChatOrigin } from "../core/origin-key";
 import type { Logger } from "../log";
 import type { Store } from "../store/db";
 import type { LaneRow } from "../store/lane-rows";
+import { classifyLaneControl } from "./control";
 import { archiveThreadOf } from "./manager-thread-io";
 import type { LaneManagerDeps } from "./manager-types";
+import { landRequested } from "./status";
 import { type ClosedLaneMessage, classifyClosedLaneMessage } from "./trigger";
 
 export interface BorrowThreadRequest {
@@ -89,17 +91,21 @@ export async function chatStartReplyFor(
 
 /**
  * The lane an owner message in `threadLane`'s thread belongs to, and how a closed lane reads it (`closedAs`). A
- * borrowed thread is the conversation's again once its lane closed: only `!reopen`, and while its landing waits
- * `머지해`/`폐기해`/`!pr`, still reach the lane; anything else there is a conversation message (no lane, no `closedAs`).
+ * borrowed thread is the conversation's again once its lane closed: only `!reopen`, while its landing waits
+ * `머지해`/`폐기해`/`!pr`, and while a merge is requested `멈춰` (`holdsLand`), still reach the lane; anything else
+ * there is a conversation message (no lane, no `closedAs`).
  */
 export function inboundLane(
 	threadLane: LaneRow | undefined,
 	text: string,
-): { lane: LaneRow | undefined; closedAs: ClosedLaneMessage | undefined } {
+): { lane: LaneRow | undefined; closedAs: ClosedLaneMessage | undefined; holdsLand?: LaneRow } {
 	const land = threadLane?.meta.land?.state;
 	const closedAs = threadLane?.status === "closed" ? classifyClosedLaneMessage(text, land) : undefined;
 	if (threadLane?.meta.borrowedThread !== true || closedAs === undefined || closedAs === "reopen")
 		return { lane: threadLane, closedAs };
+	// Not a question: the row keeps its own text, so a redelivery after the hold records no other one.
+	if (classifyLaneControl(text) === "pause" && landRequested(threadLane.meta.land))
+		return { lane: threadLane, closedAs: "control", holdsLand: threadLane };
 	const waiting = land === "pending" || land === "blocked";
 	const own = waiting && (closedAs === "land" || closedAs === "discard" || closedAs === "pr");
 	return own ? { lane: threadLane, closedAs } : { lane: undefined, closedAs: undefined };

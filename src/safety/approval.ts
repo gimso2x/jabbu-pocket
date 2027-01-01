@@ -4,7 +4,7 @@ import {
 	DEFAULT_SECRET_MODAL_TTL_MS,
 	type MessageRef,
 	type OutboundMessage,
-	type SecretModalHandle,
+	type PostTarget,
 	type SecretModalOptions,
 	type SecretModalResult,
 } from "../channel/port";
@@ -16,9 +16,24 @@ import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { indexSecretValue, redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
-import { type AnswerLedgerContext, answerSeen, recordAnswer } from "./answer-ledger";
-import { cutCard } from "./approval-cut";
-import { cardRefs, ExpiryRetryQueue, editCardRef } from "./approval-expire";
+import {
+	APPROVAL_TITLE,
+	approvalButtons,
+	approvalCard,
+	buttonLabel,
+	CARD_BODY_LIMIT,
+	CARD_LIMIT,
+	choiceActionId,
+	choiceMessage,
+	FIELD_LIMIT,
+	fullDetail,
+	ledgerCard,
+	parseApprovalActionId,
+	parseChoiceActionId,
+	retryButton,
+	SUMMARY_LIMIT,
+	shownText,
+} from "./approval-card";
 import {
 	cutCounted,
 	fullTextParts,
@@ -28,8 +43,6 @@ import {
 	postFullText,
 	postPatiently,
 } from "./approval-full-text";
-import { deadlineNote, mirrorNote, REMINDER_LEAD_MS, reminderNote } from "./approval-notes";
-import { CARD_BODY_LIMIT, choiceMessage } from "./choice-card";
 import {
 	type ApprovalDetail,
 	type ApprovalOrigin,
@@ -37,124 +50,37 @@ import {
 	type ChoiceCard,
 	type ChoiceCardHandle,
 	type ChoiceEvent,
-	type ChoicePending,
 	type ChoiceResult,
 	type ChoiceSource,
 	DETAIL_SECTIONS,
-	NONE_EXTERNAL,
 } from "./choice-types";
-
-export type { ApprovalDetail, ApprovalOrigin, CardReplyResult };
-
+import { type AnyAsk, byKind, type CardRef, cardRefs, KINDS, OpenAsk, targetOf, threadRefOf } from "./open-ask";
 import { OwnerClicks } from "./owner-clicks";
 
-export type ApprovalDecision = "approve" | "deny";
+export {
+	APPROVAL_ACTION_PREFIX,
+	approvalActionId,
+	CHOICE_ACTION_PREFIX,
+	choiceActionId,
+	FIELD_LIMIT,
+	parseApprovalActionId,
+	parseApprovalRetryActionId,
+	parseChoiceActionId,
+} from "./approval-card";
+export type { ApprovalDetail, ApprovalOrigin, CardReplyResult };
+
 export type ApprovalOutcome = "approved" | "denied" | "timeout";
 /** What `ask` resolves to: a click/timeout outcome, or the owner's free-text thread reply on the card. */
 export type ApprovalResult = ApprovalOutcome | { replied: string };
 
-export const APPROVAL_ACTION_PREFIX = "jabbu:approval";
-export const CHOICE_ACTION_PREFIX = "jabbu:choice";
 /** An unanswered card counts as denied after this long; the deadline is shown under its buttons. */
-export const DEFAULT_APPROVAL_TIMEOUT_MS = 30 * 60 * 1000;
-const SUMMARY_LIMIT = 2500;
-/** Per-section limit for the optional structured fields; the whole card stays under `CARD_LIMIT` for one card section. */
-export const FIELD_LIMIT = 400;
-const CARD_LIMIT = 2900;
-
-/** The filled sections, redacted whole; drops none-ish `external` values. */
-function redactedDetail(detail: ApprovalDetail | undefined): ApprovalDetail {
-	const redacted: ApprovalDetail = {};
-	for (const { key } of DETAIL_SECTIONS) {
-		const value = detail?.[key];
-		if (value === undefined || value.trim() === "" || (key === "external" && NONE_EXTERNAL.test(value))) continue;
-		redacted[key] = redact(value);
-	}
-	return redacted;
-}
-
-const GH_REPO_FLAG = "(?:(?:-R|--repo)(?:\\s+|=)[^\\s;&|`\\n]+\\s+)*";
-/** `gh` commands that write to GitHub where others can see it (issue/PR/comment/release/gist/repo, mutating `gh api`: an explicit method, or a field/`--input`/`graphql`, which make `gh api` POST by itself). The `\b` closes only the keyword branches: a `gh api` match can end on a flag followed by a quote or path. */
-const GITHUB_PUBLISH = new RegExp(
-	`\\bgh\\s+${GH_REPO_FLAG}(?:(?:(?:issue|pr)\\s+${GH_REPO_FLAG}(?:create|comment|edit|close|reopen|review|merge)|release\\s+${GH_REPO_FLAG}(?:create|delete|edit|upload)|gist\\s+create|repo\\s+${GH_REPO_FLAG}(?:create|edit|rename))\\b|api\\b[^\\n]*?(?:(?:-X|--method)[\\s=]*(?:POST|PATCH|PUT|DELETE)\\b|(?:^|\\s)(?:-f|-F|--field|--raw-field|--input)(?:[\\s=]|$)|(?:^|\\s)graphql(?:\\s|$)))`,
-	"i",
-);
-
-/** Fill `external` when empty (or none-ish) but the action/summary publishes to GitHub so public posts never look like local approvals. */
-function withExposure(summary: string, detail: ApprovalDetail | undefined): ApprovalDetail | undefined {
-	if (detail?.external !== undefined && detail.external.trim() !== "" && !NONE_EXTERNAL.test(detail.external))
-		return detail;
-	const hit = GITHUB_PUBLISH.exec(`${detail?.action ?? ""}\n${summary}`);
-	if (hit === null) return detail;
-	return { ...detail, external: `GitHub에 게시합니다. 공개 저장소면 누구나 봅니다(감지: ${hit[0]})` };
-}
-
-/** Card text: header (with owner mention when escalated), summary, optional `요청 위치`, and one `• 라벨: 값` line per filled section. */
-function renderCard(
-	shownSummary: string,
-	detail: ApprovalDetail,
-	escalation: { ownerMention: string; where: string } | undefined,
-): string {
-	const title = detail.external === undefined ? "🔐 승인 요청" : "🌐 외부 공개 승인 요청";
-	const header = escalation === undefined ? title : `${title} ${escalation.ownerMention}`;
-	const lines = [`${header}\n${shownSummary}`];
-	if (escalation !== undefined) lines.push(`요청 위치: ${escalation.where}`);
-	for (const { key, label } of DETAIL_SECTIONS) {
-		const value = detail[key];
-		if (value !== undefined) lines.push(`• ${label}: ${value}`);
-	}
-	return cutCodePointSafe(lines.join("\n"), CARD_LIMIT);
-}
-
-/**
- * `jabbu:approval:<approve|deny|retry>:<channel>:<ts>`; channel ids and message ts contain no colon. The key is always
- * the canonical card's, also on its mirror in the asking thread, so either card settles the same pending request.
- */
-export function approvalActionId(decision: ApprovalDecision | "retry", channel: string, ts: string): string {
-	return `${APPROVAL_ACTION_PREFIX}:${decision}:${channel}:${ts}`;
-}
-
-/** Approve/deny buttons of one card; their action ids carry the card's own message id. */
-function approvalButtons(channel: string, ts: string): ActionButton[] {
-	return [
-		{ actionId: approvalActionId("approve", channel, ts), label: "승인", value: "approve", style: "primary" },
-		{ actionId: approvalActionId("deny", channel, ts), label: "거부", value: "deny", style: "danger" },
-	];
-}
-
-/** The one button of a timed-out card that came from a thread: the daemon asks that thread again (`다시 요청`). */
-function retryButton(channel: string, ts: string): ActionButton {
-	return { actionId: approvalActionId("retry", channel, ts), label: "다시 요청", value: "retry" };
-}
-
-/** `jabbu:choice:<n>:<channel>:<ts>`: button `n` of the choice card `<channel>:<ts>` (no colon in either, as above). */
-export function choiceActionId(index: number, channel: string, ts: string): string {
-	return `${CHOICE_ACTION_PREFIX}:${index}:${channel}:${ts}`;
-}
-
-export function parseChoiceActionId(actionId: string): { index: number; channel: string; ts: string } | undefined {
-	const parts = actionId.split(":");
-	if (parts.length !== 5 || `${parts[0]}:${parts[1]}` !== CHOICE_ACTION_PREFIX) return undefined;
-	const [, , index, channel, ts] = parts;
-	if (index === undefined || !/^\d+$/.test(index) || !channel || !ts) return undefined;
-	return { index: Number(index), channel, ts };
-}
-
-export function parseApprovalActionId(
-	actionId: string,
-): { decision: ApprovalDecision | "retry"; channel: string; ts: string } | undefined {
-	const parts = actionId.split(":");
-	if (parts.length !== 5 || `${parts[0]}:${parts[1]}` !== APPROVAL_ACTION_PREFIX) return undefined;
-	const [, , decision, channel, ts] = parts;
-	if ((decision !== "approve" && decision !== "deny" && decision !== "retry") || !channel || !ts) return undefined;
-	return { decision, channel, ts };
-}
-
-/** The canonical card of a `다시 요청` click; `undefined` for any other action id. */
-export function parseApprovalRetryActionId(actionId: string): { channel: string; ts: string } | undefined {
-	const parsed = parseApprovalActionId(actionId);
-	return parsed?.decision === "retry" ? { channel: parsed.channel, ts: parsed.ts } : undefined;
-}
+const DEFAULT_APPROVAL_TIMEOUT_MS = 30 * 60 * 1000;
+/** The longest delay `setTimeout` keeps (2^31-1 ms, about 24.8 days); a longer one fires at once. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+/** How long before its deadline an unanswered card calls the owner once more. */
+const REMINDER_LEAD_MS = 10 * 60 * 1000;
+/** Characters of the request summary the reminder keeps. */
+const REMINDER_SUMMARY_LIMIT = 200;
 
 export interface ApprovalTimers {
 	set(fn: () => void, ms: number): unknown;
@@ -256,24 +182,6 @@ export interface ApprovalBrokerOptions {
 	onOwnerAnswered?: ((origin: { originKey: string; threadRef: string }) => void) | undefined;
 }
 
-interface Pending {
-	/** Settles once; returns false when the request was already decided (click, timeout or abort). */
-	settle: (outcome: ApprovalResult) => boolean;
-	isSettled: () => boolean;
-	/** False when the ledger row could not be created, so there is no durable row to arbitrate against. */
-	recorded: boolean;
-	/** The asking conversation, when the request came from one. */
-	originKey: string | undefined;
-	/** The running turn's opRef when the request was opened (absent for standalone callers). */
-	opRef?: string | undefined;
-	/** Marks the wait aborted and settles it as denied when its turn ends or is withdrawn. */
-	withdraw: () => void;
-	/** The request text as the card shows it. */
-	summary: string;
-	/** The card and its mirror in the asking thread (once posted). */
-	cards: () => MessageRef[];
-}
-
 /** Matches an entry against an optional turn opRef: omitted opRef matches whole-origin (legacy), while a turn opRef excludes cards owned by another turn. */
 function matchesTurnOp(entryOpRef: string | undefined, opRef: string | undefined): boolean {
 	return opRef === undefined || entryOpRef === undefined || entryOpRef === opRef;
@@ -285,77 +193,86 @@ const CHOICE_LEDGER_GRACE_MS = 60_000;
 const CHOICE_HEADS = ["❓", "🔒"];
 /** A free text held for the `input` dialog behind an "Other" row is used within this long, else dropped. */
 const HELD_INPUT_TTL_MS = 60_000;
-/** At most 75 characters per button label. */
-const BUTTON_LABEL_LIMIT = 75;
+/** Sweeps a card stays queued for after its expiry rewrite failed, before it is dropped. */
+const MAX_EXPIRY_RETRIES = 10;
 
 /** The owner's text as a card input; `files` only when some came with it. */
 function textEvent(text: string, files: readonly string[] = []): ChoiceEvent {
 	return files.length === 0 ? { kind: "text", text } : { kind: "text", text, files };
 }
 
-/** One short line of the owner's reply for the settled card. */
-function replyLine(text: string): string {
-	return cutCodePointSafe(redact(text).replace(/\s+/g, " ").trim(), 200);
-}
-
-const FINAL_TEXT: Record<ApprovalOutcome, string> = {
-	approved: "✅ 승인됨",
-	denied: "⛔ 거절됨",
-	timeout: "⌛ 시간 초과: 거절로 처리됨",
-};
-
 /** A planned restart cut (`apply` past its drain limit) withdrew the pending card; the resumed turn may ask again. */
 export const RESTART_CUT_CARD_TEXT = "⏹ 재시작으로 취소됨 — 이어가기 턴이 필요하면 다시 요청합니다";
 
-/** The waiting tool call was aborted (daemon restart, stopped turn): nobody pressed anything, so it is not a denial. */
-const ABORTED_TEXT = "⌛ 기다리던 작업이 중단돼 만료됨(데몬 재시작 등) — 필요하면 다시 요청해 주세요";
+type ApprovalEnd = ApprovalOutcome | "aborted" | "unattached";
+const TIMEOUT_TEXT = "⌛ 시간 초과: 거절로 처리됨";
+/** What each end of an approval means: the card's line, its ledger row, and what the tool call returns. */
+const APPROVAL_ENDS: Record<
+	ApprovalEnd,
+	{ text: string; status: "approved" | "denied" | "expired"; result: ApprovalOutcome }
+> = {
+	approved: { text: "✅ 승인됨", status: "approved", result: "approved" },
+	denied: { text: "⛔ 거절됨", status: "denied", result: "denied" },
+	timeout: { text: TIMEOUT_TEXT, status: "expired", result: "timeout" },
+	/** The waiting tool call was aborted (daemon restart, stopped turn): nobody pressed anything, so it is not a denial. */
+	aborted: {
+		text: "⌛ 기다리던 작업이 중단돼 만료됨(데몬 재시작 등) — 필요하면 다시 요청해 주세요",
+		status: "expired",
+		result: "denied",
+	},
+	/** A card whose buttons never attached was never decidable, so it is never an owner denial. */
+	unattached: { text: TIMEOUT_TEXT, status: "expired", result: "denied" },
+};
 
-/** The longest delay `setTimeout` keeps (2^31-1 ms, about 24.8 days); a longer one fires at once. */
-const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+/** A ledger answer value with its particle, as the owner reads it in "이미 <값> 처리됨". */
+function answerLabel(value: string): string {
+	const known = { approved: "승인으로", denied: "거부로", replied: "답장으로" }[value];
+	const index = /^choice:(\d+)$/.exec(value)?.[1];
+	return known ?? (index === undefined ? `${value}(으)로` : `${Number(index) + 1}번 선택으로`);
+}
 
 interface SecretRequestOptions {
 	signal?: AbortSignal | undefined;
 	cardText?: string;
 	buttonLabel?: string;
 	indexValue?: boolean;
+	/** False: not counted by `openDialogs` (standalone `!secret`). */
 	trackDialog?: boolean;
 	/** Called after the button card post succeeds, before waiting for the modal result (lets a caller confirm posting). */
 	onPosted?: (card: MessageRef) => void;
 }
 
-/** A secret modal request waiting for its result: the button card, the modal handle and how a restart cut ends it. */
-interface PendingSecretDialog {
-	originKey: string;
-	/** The running turn's opRef when the secret modal was opened (absent for standalone `!secret`). */
-	opRef?: string | undefined;
-	card: MessageRef;
-	handle: SecretModalHandle;
-	trackDialog: boolean;
-	cut: boolean;
-	isSettled: () => boolean;
-	settle: (result: SecretModalResult) => void;
+interface CardReply {
+	approvalId: string;
+	ts: string;
+	text: string;
+	/** Notes of the files sent with the reply; `"unfetched"`: there are some, and nothing was downloaded yet. */
+	files?: readonly string[] | "unfetched" | undefined;
+	injected?: boolean | undefined;
 }
 
-/** Posts approve/deny buttons in the owner's DM and resolves on owner click (timeout counts as denied). */
+type Fields = Record<string, unknown>;
+
+/**
+ * Puts cards to the owner and resolves on their answer: approvals (a timeout counts as denied), omp dialogs and secret
+ * modals. Every card waits as one {@link OpenAsk} in `#open`, so a restart cut, the end of a turn, a click and a reply
+ * treat them alike; an approval's ledger row, where there is one, decides whether it may still be answered.
+ */
 export class ApprovalBroker {
 	readonly #options: ApprovalBrokerOptions;
 	readonly #timers: ApprovalTimers;
 	readonly #pause: Pause = (ms) => new Promise((resolve) => void this.#timers.set(resolve, ms));
 	readonly #clock: { now(): number };
-	readonly #answers: AnswerLedgerContext;
 	/** `HH:MM` in the bot's zone for the deadline line under the buttons and the result line. */
-	readonly #deadline: Intl.DateTimeFormat;
-	readonly #pending = new Map<string, Pending>();
-	readonly #choices = new Map<string, ChoicePending>();
+	readonly #time: Intl.DateTimeFormat;
+	/** By card id; a secret under a key of its own, since no reply or card click answers it. */
+	readonly #open = new Map<string, AnyAsk>();
 	readonly #heldInput = new Map<string, { text: string; opRef: string | undefined; at: number }>();
-	/** Withdrawn by `cancelForRestart` (final card keeps the restart text, not the abort/timeout one): cut approval ids, and cut choice dialogs for `settleCutWaits` to end. `#cutEpoch` is the cut generation: `settleCutWaits` bumps it, so an in-flight `cancelForRestart` stops cutting instead of adding to the cleared sets. */
-	readonly #cut = new Set<string>();
+	/** Withdrawn by `cancelForRestart`, for `settleCutWaits` to end. `#cutEpoch` is the cut generation: `settleCutWaits` bumps it, so an in-flight `cancelForRestart` stops cutting instead of adding to the cleared set. */
+	readonly #cut = new Set<AnyAsk>();
 	#cutEpoch = 0;
-	readonly #cutChoices = new Set<ChoicePending>();
-	readonly #secretDialogs = new Map<string, PendingSecretDialog>();
-	readonly #cutSecretDialogs = new Set<PendingSecretDialog>();
-	/** Cards whose expiry rewrite failed: retried on later sweeps, dropped after ten tries. */
-	readonly #failedExpiry = new ExpiryRetryQueue();
+	/** Cards whose expiry rewrite failed: retried on later sweeps, so a transient outage cannot leave a live-buttoned card behind. */
+	readonly #failedExpiry = new Set<{ ref: CardRef; message: OutboundMessage; attempts: number }>();
 	/** The `ask` labels the owner confirmed, the evidence the onboarding tool takes. */
 	readonly ownerClicks = new OwnerClicks(() => this.#clock.now());
 	#escalation: EscalationChannels = {};
@@ -365,8 +282,7 @@ export class ApprovalBroker {
 		this.setEscalationChannel(options.escalationChannel);
 		this.#timers = options.timers ?? realTimers;
 		this.#clock = options.clock ?? { now: () => Date.now() };
-		this.#answers = { ...options, port: (channel) => this.#port(channel), now: () => this.#clock.now() };
-		this.#deadline = new Intl.DateTimeFormat("en-GB", {
+		this.#time = new Intl.DateTimeFormat("en-GB", {
 			timeZone: options.timezone,
 			hour: "2-digit",
 			minute: "2-digit",
@@ -374,89 +290,21 @@ export class ApprovalBroker {
 		});
 	}
 
+	#ofKind(kind: AnyAsk["info"]["kind"]): AnyAsk[] {
+		return [...this.#open.values()].filter((ask) => ask.info.kind === kind);
+	}
+
 	get pendingCount(): number {
-		return this.#pending.size;
+		return this.#ofKind("approval").length;
 	}
 
 	/** Approval requests still waiting for the owner: their key, asking conversation and shown summary. */
 	pendingRequests(): Array<{ approvalId: string; originKey: string | undefined; summary: string }> {
-		return [...this.#pending].map(([approvalId, p]) => ({ approvalId, originKey: p.originKey, summary: p.summary }));
-	}
-
-	/**
-	 * A planned restart cut: every pending request's ledger row is expired (the next boot leaves its card alone), a later
-	 * click or reply is no longer taken as its answer (even when the row could not be expired) and its cards say
-	 * {@link RESTART_CUT_CARD_TEXT} without buttons; a card that cannot be edited gets the line as a reply in its thread
-	 * instead. Open choice dialogs are withdrawn the same way: their rows expire, their cards say the restart line, and a
-	 * later answer is no longer taken. The waiting tool calls stay open — the restart ends them. Returns how many
-	 * requests were withdrawn.
-	 */
-	async cancelForRestart(): Promise<number> {
-		const { store, log } = this.#options;
-		const now = this.#clock.now();
-		const epoch = this.#cutEpoch;
-		const portFor = (channel: string) => this.#port(channel);
-		const expireRow = (id: string): void => {
-			try {
-				store.decideApproval(id, "expired", now);
-			} catch (error) {
-				log.warn("approval_cut_ledger_failed", { id, error: String(error) });
-			}
-		};
-		const requests = [...this.#pending].filter(([, p]) => !p.isSettled());
-		let cut = 0;
-		for (; cut < requests.length && epoch === this.#cutEpoch; cut += 1) {
-			const [approvalId, p] = requests[cut] as [string, Pending];
-			this.#cut.add(approvalId);
-			if (p.recorded) expireRow(approvalId);
-			const message = {
-				text: `🔐 승인 요청\n${p.summary}\n${RESTART_CUT_CARD_TEXT} · ${this.#deadline.format(now)}`,
-				title: "🔐 승인 요청",
-				body: p.summary,
-				buttons: [],
-				buttonsNote: `${RESTART_CUT_CARD_TEXT} · ${this.#deadline.format(now)}`,
-			};
-			for (const ref of p.cards())
-				if (epoch === this.#cutEpoch) await cutCard(portFor, log, ref, message, RESTART_CUT_CARD_TEXT);
-			log.info("approval_cut", { id: approvalId });
-		}
-		const choices = [...this.#choices].filter(([, c]) => c.isOpen());
-		for (const [key, choice] of choices) {
-			if (epoch !== this.#cutEpoch) break;
-			expireRow(key);
-			this.#cutChoices.add(choice);
-			// Before the edit: an answer that arrives while it is in flight must not reach the dying turn.
-			this.#choices.delete(key);
-			await cutCard(portFor, log, choice.card, { text: RESTART_CUT_CARD_TEXT, buttons: [] }, RESTART_CUT_CARD_TEXT);
-			log.info("approval_cut", { id: key });
-		}
-		const secrets = [...this.#secretDialogs.entries()].filter(([, d]) => !d.isSettled());
-		let secretCut = 0;
-		for (const [key, dialog] of secrets) {
-			if (epoch !== this.#cutEpoch) break;
-			dialog.cut = true;
-			this.#cutSecretDialogs.add(dialog);
-			dialog.handle.cancel();
-			await cutCard(portFor, log, dialog.card, { text: RESTART_CUT_CARD_TEXT, buttons: [] }, RESTART_CUT_CARD_TEXT);
-			this.#secretDialogs.delete(key);
-			log.info("approval_cut", { id: key });
-			secretCut += 1;
-		}
-		return cut + choices.length + secretCut;
-	}
-
-	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. Cut choice dialogs end the same way, so their waiting dialog returns promptly instead of parking until its own deadline. */
-	settleCutWaits(): void {
-		this.#cutEpoch += 1;
-		for (const approvalId of this.#cut) this.#pending.get(approvalId)?.settle("timeout");
-		this.#cut.clear();
-		for (const choice of this.#cutChoices) choice.end({ kind: "timeout" });
-		this.#cutChoices.clear();
-		for (const dialog of this.#cutSecretDialogs) {
-			dialog.settle({ ok: false, reason: "cancelled" });
-			dialog.handle.cancel();
-		}
-		this.#cutSecretDialogs.clear();
+		return this.#ofKind("approval").map(({ id, info: { origin, summary } }) => ({
+			approvalId: id,
+			originKey: origin?.originKey,
+			summary,
+		}));
 	}
 
 	/** Config reload: cards requested from now on go to the new escalation channels */
@@ -464,28 +312,107 @@ export class ApprovalBroker {
 		this.#escalation = { ...channel };
 	}
 
-	/** `채널·스레드 링크` text of the requesting conversation; without a thread link it is the channel alone. */
-	#whereOf(origin: ApprovalOrigin, threadUrl: string | undefined): string {
-		// A Discord DM id is a snowflake, so only the origin's kind tells it.
-		const label = parseChatOrigin(origin.originKey)?.kind === "dm" ? "DM" : `<#${origin.channel}>`;
-		return threadUrl === undefined ? label : `${label} · <${threadUrl}|스레드 보기>`;
+	/** Runs a ledger or callback step that must not cost the card: a throw is logged as `event` and reads `undefined`. */
+	#try<T>(event: string, fields: Fields, run: () => T): T | undefined {
+		try {
+			return run();
+		} catch (error) {
+			this.#options.log.warn(event, { ...fields, error: String(error) });
+			return undefined;
+		}
+	}
+
+	/** {@link #try} for a platform call. */
+	async #send<T>(event: string, fields: Fields, run: () => Promise<T>): Promise<T | undefined> {
+		try {
+			return await run();
+		} catch (error) {
+			this.#options.log.warn(event, { ...fields, error: String(error) });
+			return undefined;
+		}
+	}
+
+	/** The port of a conversation's platform; throws for a conversation no registered platform owns. */
+	#port(conversationId: string): ChannelPort {
+		return this.#options.channels.portFor(conversationId);
+	}
+
+	/** The owner who may click a card in `conversationId`: that platform's owner. */
+	#ownerOf(conversationId: string): string {
+		const platform = platformOfConversationId(conversationId);
+		return (platform === undefined ? undefined : this.#options.platformOwners?.[platform]) ?? this.#options.ownerUserId;
 	}
 
 	/** Best-effort link to one message; a failed lookup is logged and reads as no link. */
-	async #permalink(channel: string, ts: string): Promise<string | undefined> {
-		return this.#port(channel)
-			.permalink(this.#ref(channel, ts))
-			.catch((error) => {
-				this.#options.log.warn("approval_permalink_failed", { channel, error: String(error) });
-				return undefined;
+	async #permalink(channel: string, messageId: string): Promise<string | undefined> {
+		const port = this.#port(channel);
+		return port.permalink({ platform: port.platform, conversationId: channel, messageId }).catch((error) => {
+			this.#options.log.warn("approval_permalink_failed", { channel, error: String(error) });
+			return undefined;
+		});
+	}
+
+	/** A card's wait, held open at most as long as a timer can: past that it would fire at once, and the deadline line could not format the date (RangeError). */
+	#timeoutMs(own?: number): number {
+		return Math.min(own ?? this.#options.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS, MAX_TIMER_DELAY_MS);
+	}
+
+	/** Files the durable row of a card just posted. */
+	#record(
+		ask: AnyAsk,
+		kind: "approval" | "choice",
+		row: Pick<ApprovalInput, "createdAt" | "expiresAt" | "detail" | "cardUrl" | "originUrl">,
+	): void {
+		const { channel, ts } = ask.at;
+		const { origin, summary } = ask.info;
+		const originThreadRef = threadRefOf(origin);
+		this.#try(`${kind}_record_failed`, ask.at, () => {
+			this.#options.store.createApproval({
+				approvalId: ask.id,
+				channel,
+				messageTs: ts,
+				summary,
+				kind,
+				...row,
+				...(origin === undefined ? {} : { originKey: origin.originKey }),
+				...(originThreadRef === undefined ? {} : { originThreadRef }),
 			});
+			ask.recorded = true;
+		});
+	}
+
+	/** Expires the row of a card withdrawn at `now`; a choice card tries even when its row was not recorded. */
+	#expireRow({ id, recorded, info }: AnyAsk, now: number, event: string): void {
+		if (recorded || info.kind === "choice")
+			this.#try(event, { id }, () => this.#options.store.decideApproval(id, "expired", now));
+	}
+
+	/** Registers `ask` until the returned release runs: its deadline and `signal` end it. */
+	#wait<R>(ask: OpenAsk<R>, timeoutMs: number, signal: AbortSignal | undefined): () => void {
+		this.#open.set(ask.key, ask);
+		const timer = this.#timers.set(() => ask.end("timeout"), timeoutMs);
+		const onAbort = () => ask.end("cancelled");
+		signal?.addEventListener("abort", onAbort, { once: true });
+		return () => {
+			this.#timers.clear(timer);
+			signal?.removeEventListener("abort", onAbort);
+			this.#open.delete(ask.key);
+		};
+	}
+
+	/** An answered card closed in the origin's thread: the daemon shows "working" again while the turn goes on. */
+	#ownerAnswered(origin: ApprovalOrigin | undefined): void {
+		const threadRef = threadRefOf(origin);
+		if (origin !== undefined && threadRef !== undefined)
+			this.#options.onOwnerAnswered?.({ originKey: origin.originKey, threadRef });
 	}
 
 	/**
 	 * Posts the card and waits for the owner. With an `origin` and an `escalationChannel` the card goes to the
-	 * escalation channel (owner mention + `요청 위치`) and one pointer line lands in the asking thread; the origin is
-	 * also stored on the ledger row, so a reply in the card's thread can find its way back to the asking session. A card
-	 * that cannot show everything goes out only after the full text did; when that fails this throws and no card exists.
+	 * escalation channel (owner mention + `요청 위치`) and a mirror card (or one pointer line) lands in the asking
+	 * thread; the origin is also stored on the ledger row, so a reply in the card's thread can find its way back to the
+	 * asking session. A card that cannot show everything goes out only after the full text did; when that fails this
+	 * throws and no card exists.
 	 */
 	async ask(
 		requestChannel: string,
@@ -496,220 +423,221 @@ export class ApprovalBroker {
 			origin?: ApprovalOrigin | undefined;
 		} = {},
 	): Promise<ApprovalResult> {
-		const { signal, detail, origin } = options;
+		const { signal, origin } = options;
 		const { log, store } = this.#options;
 		// Each platform has its own escalation channel: a request never moves to another platform's.
-		const requestPlatform = platformOfConversationId(requestChannel);
-		const escalation = requestPlatform === "discord" ? this.#escalation[requestPlatform] : undefined;
+		const platform = platformOfConversationId(requestChannel);
+		const escalation = platform === "discord" ? this.#escalation[platform] : undefined;
 		const escalated =
 			origin !== undefined &&
 			escalation !== undefined &&
 			escalation !== requestChannel &&
-			platformOfConversationId(escalation) === requestPlatform;
+			platformOfConversationId(escalation) === platform;
 		const channel = escalated ? escalation : requestChannel;
 		const port = this.#port(channel);
-		// Computed once: the card header and the ledger summary (and sections) must show the exact same text.
+		// Computed once: the card and the ledger summary (and sections) must show the exact same text.
 		const fullSummary = redact(summary);
-		const fullSections = redactedDetail(withExposure(summary, detail));
+		const fullSections = fullDetail(summary, options.detail);
 		const shown = cutCounted(fullSummary, SUMMARY_LIMIT);
-		const sections: ApprovalDetail = {};
-		let truncated = shown !== fullSummary;
+		const detail: ApprovalDetail = {};
 		for (const { key } of DETAIL_SECTIONS) {
 			const value = fullSections[key];
-			if (value === undefined) continue;
-			sections[key] = cutCounted(value, FIELD_LIMIT);
-			truncated ||= sections[key] !== value;
+			if (value !== undefined) detail[key] = cutCounted(value, FIELD_LIMIT);
 		}
+		const truncated = shown !== fullSummary || DETAIL_SECTIONS.some(({ key }) => detail[key] !== fullSections[key]);
 		const originUrl =
 			origin?.threadTs === undefined ? undefined : await this.#permalink(origin.channel, origin.threadTs);
-		const escalationLine = escalated
-			? { ownerMention: port.mentionUser(this.#ownerOf(channel)), where: this.#whereOf(origin, originUrl) }
-			: undefined;
-		// `header` stays the notification/fallback text; the card itself shows the sections as fields, not as lines.
-		const header = renderCard(shown, sections, escalationLine);
-		const fields = DETAIL_SECTIONS.flatMap(({ key, label }) =>
-			sections[key] === undefined ? [] : [{ label, value: sections[key] }],
-		);
-		const body =
-			escalationLine === undefined
-				? shown
-				: `${escalationLine.ownerMention}\n${shown}\n요청 위치: ${escalationLine.where}`;
-		const overflow = mayOverflowCard(body, fields);
-		const cardShape = {
-			title: sections.external === undefined ? "🔐 승인 요청" : "🌐 외부 공개 승인 요청",
-			body: overflow ? `${OVERFLOW_NOTICE}\n${body}` : body,
-			...(fields.length === 0 ? {} : { fields }),
-		};
 		// The mirror in the asking thread: same title and fields, no owner mention (one notification is enough).
-		const mirrorShape = { ...cardShape, body: overflow ? `${OVERFLOW_NOTICE}\n${shown}` : shown };
-		let mirror: MessageRef | undefined;
+		let mirrorFace = approvalCard(shown, detail);
+		let face = mirrorFace;
+		if (escalated) {
+			// A Discord DM id is a snowflake, so only the origin's kind tells it.
+			const label = parseChatOrigin(origin.originKey)?.kind === "dm" ? "DM" : `<#${origin.channel}>`;
+			const where = originUrl === undefined ? label : `${label} · <${originUrl}|스레드 보기>`;
+			face = approvalCard(shown, detail, { mention: port.mentionUser(this.#ownerOf(channel)), where });
+		}
+		const overflow = mayOverflowCard(face.body, face.fields ?? []);
+		if (overflow) {
+			face = { ...face, body: `${OVERFLOW_NOTICE}\n${face.body}` };
+			mirrorFace = { ...mirrorFace, body: `${OVERFLOW_NOTICE}\n${shown}` };
+		}
+		const target = { conversationId: channel };
 		const fullParts = truncated || overflow ? fullTextParts(fullSummary, fullSections) : [];
 		try {
-			await postFullText(port, { conversationId: channel }, fullParts, this.#pause);
+			await postFullText(port, target, fullParts, this.#pause);
 		} catch (error) {
 			log.warn("approval_full_text_failed", { channel, error: String(error) });
 			throw new Error(`승인 요청 전문을 올리지 못해 승인 카드를 내지 않았습니다: ${String(error)}`, { cause: error });
 		}
-		const cardMessage = { text: header, ...cardShape };
-		// The parts may have spent the channel's rate limit; a card without parts is posted once, as ever.
-		const card =
-			fullParts.length === 0
-				? await port.post({ conversationId: channel }, cardMessage)
-				: await postPatiently(port, { conversationId: channel }, cardMessage, this.#pause);
-		const key = `${channel}:${card.messageId}`;
+		const card = await this.#postBehind(fullParts, port, target, face);
+		const ask = new OpenAsk<ApprovalEnd | { replied: string }>(
+			card,
+			{ kind: "approval", origin, summary: shown },
+			{ timeout: "timeout", cancelled: "aborted" },
+		);
+		const { id, at } = ask;
 		// Before the buttons go up (no click can arrive yet); a failed lookup only leaves the dashboard without a link.
-		const cardUrl = await this.#permalink(channel, card.messageId);
-		const now = this.#clock.now();
-		const timeoutMs = Math.min(this.#options.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS, MAX_TIMER_DELAY_MS);
-		let recorded = true;
-		try {
-			store.createApproval({
-				approvalId: key,
-				channel,
-				messageTs: card.messageId,
-				summary: shown,
-				createdAt: now,
-				expiresAt: now + timeoutMs,
-				detail: sections,
-				kind: "approval",
-				cardUrl,
-				originUrl,
-				...(origin === undefined
-					? {}
-					: {
-							originKey: origin.originKey,
-							...(origin.threadTs === undefined ? {} : { originThreadRef: `${origin.channel}:${origin.threadTs}` }),
-						}),
-			});
-		} catch (error) {
-			recorded = false;
-			log.warn("approval_record_failed", { channel, ts: card.messageId, error: String(error) });
-		}
-		const decision = Promise.withResolvers<ApprovalResult>();
-		let settled = false;
-		const settle = (outcome: ApprovalResult): boolean => {
-			if (settled) return false;
-			settled = true;
-			decision.resolve(outcome);
-			return true;
+		const cardUrl = await this.#permalink(channel, at.ts);
+		const createdAt = this.#clock.now();
+		const timeoutMs = this.#timeoutMs();
+		const expiresAt = createdAt + timeoutMs;
+		this.#record(ask, "approval", { createdAt, expiresAt, detail, cardUrl, originUrl });
+		ask.take = (event, { replyTs }) => {
+			if (!ask.open || ask.cut || event.kind !== "text" || replyTs === undefined) return false;
+			const replied = withFiles(event.text, event.files);
+			return store.replyApproval(id, replyTs, replied, this.#clock.now()) && ask.settle({ replied });
 		};
-		const timer = this.#timers.set(() => settle("timeout"), timeoutMs);
-		// The tool call itself still returns `denied`; only the ledger and the card tell an abort from the owner's no.
-		let aborted = false;
-		const onAbort = () => {
-			if (settle("denied")) aborted = true;
+		ask.click = (index, user) => {
+			const outcome = index === 0 ? "approved" : "denied";
+			if (!ask.open) return this.#ignoreClick("approval", user, "already_decided");
+			// The ledger cannot be relied on for a cut: the row may be missing or still pending.
+			if (ask.cut) return this.#ignoreClick("approval", user, "restart_cut");
+			// The ledger row is the authority: a sweeper-expired or otherwise decided row must not grant anything.
+			const decided =
+				!ask.recorded ||
+				this.#try("approval_click_ledger_failed", { user }, () => store.decideApproval(id, outcome, this.#clock.now()));
+			if (decided === false) return this.#ignoreClick("approval", user, "ledger_not_pending");
+			// Fail closed: an approval the ledger could not confirm grants nothing; a denial needs no confirmation.
+			if (decided === undefined && outcome === "approved") return false;
+			log.info("approval_click", { user, action: index === 0 ? "approve" : "deny" });
+			return ask.settle(outcome);
 		};
-		signal?.addEventListener("abort", onAbort, { once: true });
-		this.#pending.set(key, {
-			settle,
-			isSettled: () => settled,
-			recorded,
-			originKey: origin?.originKey,
-			opRef: origin?.opRef,
-			withdraw: onAbort,
-			summary: shown,
-			cards: () => (mirror === undefined ? [card] : [card, mirror]),
-		});
-		let result: ApprovalResult = "denied";
-		// A card whose buttons never attached was never decidable: the ledger records it expired and the card
-		// shows the timeout line, never an owner denial (the tool call itself still returns `denied`).
-		let buttonsAttached = false;
+		const release = this.#wait(ask, timeoutMs, signal);
+		const buttons = approvalButtons(channel, at.ts);
+		const until = this.#time.format(expiresAt);
+		let outcome: ApprovalEnd | { replied: string } = "unattached";
 		let reminder: unknown;
 		try {
 			// The action ids carry the message's own ts, which exists only after the post.
 			await port.edit(card, {
-				text: header,
-				...cardShape,
-				buttons: approvalButtons(channel, card.messageId),
-				buttonsNote: deadlineNote(now + timeoutMs, timeoutMs, this.#deadline),
+				...face,
+				buttons,
+				buttonsNote: `⏳ ${until}까지 버튼이나 이 스레드 답장이 없으면 거부로 처리됩니다(${Math.round(timeoutMs / 60_000)}분)`,
 			});
-			buttonsAttached = true;
 			// Armed after the expiry timer; a limit of twice the lead or less gets no reminder.
 			if (timeoutMs > 2 * REMINDER_LEAD_MS)
 				reminder = this.#timers.set(
 					() => {
 						// A card cut for a restart has no buttons left but its wait is still open.
-						if (!settled && !this.#cut.has(key)) void this.#remind(card, shown, cardUrl, now + timeoutMs);
+						if (ask.open && !ask.cut) void this.#remind(ask, cardUrl, until);
 					},
-					Math.max(now + timeoutMs - REMINDER_LEAD_MS - this.#clock.now(), 0),
+					Math.max(expiresAt - REMINDER_LEAD_MS - this.#clock.now(), 0),
 				);
-			log.info("approval_requested", { channel, ts: card.messageId });
+			log.info("approval_requested", at);
 			if (escalated) {
-				mirror =
+				const canonical = cardUrl === undefined ? `<#${channel}>` : `<${cardUrl}|#escalation에서 보기>`;
+				const buttonsNote = `버튼으로 답해 주세요(이 스레드의 글 답장은 승인으로 세지 않음) · 정본 카드: ${canonical} · ⏳ ${until}까지 답이 없으면 거부로 처리됩니다`;
+				// Neither may cost the card, whose buttons are up: an answer given meanwhile stands.
+				const mirror =
 					origin.threadTs === undefined
 						? undefined
-						: await this.#postMirror(origin.channel, origin.threadTs, fullParts, {
-								text: renderCard(shown, sections, undefined),
-								...mirrorShape,
-								buttons: approvalButtons(channel, card.messageId),
-								buttonsNote: mirrorNote(channel, cardUrl, now + timeoutMs, this.#deadline),
-							});
-				if (mirror === undefined) await this.#postPointer(origin, channel, cardUrl, shown);
-				else {
-					if (recorded) this.#recordMirror(key, mirror);
-					log.info("approval_mirrored", { channel, ts: card.messageId, mirror: mirror.messageId });
-				}
+						: await this.#postMirror(origin, fullParts, { ...mirrorFace, buttons, buttonsNote });
+				if (mirror === undefined) await this.#postPointer(origin, ask, cardUrl);
+				else this.#keepMirror(ask, mirror);
 			}
-			if (signal?.aborted) onAbort();
-			result = await decision.promise;
-			log.info("approval_resolved", {
-				channel,
-				ts: card.messageId,
-				outcome: typeof result === "string" ? result : "replied",
-			});
+			if (signal?.aborted) ask.end("cancelled");
+			outcome = await ask.result;
+			log.info("approval_resolved", { ...at, outcome: APPROVAL_ENDS[outcome as ApprovalEnd]?.result ?? "replied" });
 		} catch (error) {
-			log.warn("approval_failed", { channel, ts: card.messageId, error: String(error) });
+			log.warn("approval_failed", { ...at, error: String(error) });
+			// Whatever reached it meanwhile, a card whose buttons never attached grants nothing.
+			ask.settle("unattached");
+			if (ask.outcome === "aborted") outcome = "aborted";
 		} finally {
-			this.#timers.clear(timer);
 			this.#timers.clear(reminder);
-			signal?.removeEventListener("abort", onAbort);
-			this.#pending.delete(key);
+			release();
 		}
-		// The ledger row is the authority: a racing click or sweeper already flipped it, and this no-ops then.
-		// A reply already settled its own ledger row (`handleCardReply`); only click/timeout/abort outcomes land here.
-		if (typeof result === "string") {
-			const ownerDenied = result === "denied" && !aborted && buttonsAttached;
-			const status = result === "approved" ? "approved" : ownerDenied ? "denied" : "expired";
-			try {
-				store.decideApproval(key, status, this.#clock.now());
-			} catch (error) {
-				log.warn("approval_decide_failed", { channel, ts: card.messageId, error: String(error) });
-			}
-		}
-		const cut = this.#cut.delete(key);
+		const end = typeof outcome === "string" ? APPROVAL_ENDS[outcome] : undefined;
+		const result = end?.result ?? (outcome as { replied: string });
+		// A racing click or sweeper already flipped the row, and this no-ops then; a reply already settled its own.
+		if (end !== undefined)
+			this.#try("approval_decide_failed", at, () => store.decideApproval(id, end.status, this.#clock.now()));
+		const replied = typeof outcome === "string" ? "" : redact(shownAnswer(outcome.replied));
+		// Read once: a cut that reaches this card during the edits below does not undo the owner's answer.
+		const { cut } = ask;
 		const outcomeText = cut
 			? RESTART_CUT_CARD_TEXT
-			: aborted
-				? ABORTED_TEXT
-				: typeof result === "string"
-					? FINAL_TEXT[buttonsAttached ? result : "timeout"]
-					: `💬 답장으로 처리됨: ${replyLine(shownAnswer(result.replied))}`;
+			: (end?.text ?? `💬 답장으로 처리됨: ${cutCodePointSafe(replied.replace(/\s+/g, " ").trim(), 200)}`);
 		// The buttons give way to the result line; title and fields stay so the card still says what was decided.
-		const resultLine = `${outcomeText} · ${this.#deadline.format(this.#clock.now())}`;
+		const resultLine = `${outcomeText} · ${this.#time.format(this.#clock.now())}`;
 		// A timed-out request from a thread offers one `다시 요청` (the daemon asks that thread again); no other outcome does.
-		const buttons =
-			!cut && result === "timeout" && recorded && origin?.threadTs !== undefined
-				? [retryButton(channel, card.messageId)]
-				: [];
+		const retry = !cut && outcome === "timeout" && ask.recorded && origin?.threadTs !== undefined;
+		const settledCard = (shape: OutboundMessage) => ({
+			...shape,
+			text: `${shape.text}\n${resultLine}`,
+			buttons: retry ? [retryButton(channel, at.ts)] : [],
+			buttonsNote: resultLine,
+		});
 		try {
-			await port.edit(card, { text: `${header}\n${resultLine}`, ...cardShape, buttons, buttonsNote: resultLine });
+			await port.edit(card, settledCard(face));
 		} catch (error) {
-			log.warn("approval_final_update_failed", { channel, ts: card.messageId, error: String(error) });
+			log.warn("approval_final_update_failed", { ...at, error: String(error) });
 		}
+		const mirror = ask.cards[1];
 		if (mirror !== undefined) {
 			try {
-				await port.edit(mirror, {
-					text: `${renderCard(shown, sections, undefined)}\n${resultLine}`,
-					...mirrorShape,
-					buttons,
-					buttonsNote: resultLine,
-				});
+				await port.edit(mirror, settledCard(mirrorFace));
 			} catch (error) {
 				log.warn("approval_mirror_update_failed", { channel: mirror.conversationId, error: String(error) });
 			}
 		}
-		if (!cut && !aborted && result !== "timeout") this.#ownerAnswered(origin);
+		if (!cut && outcome !== "aborted" && outcome !== "timeout") this.#ownerAnswered(origin);
 		return result;
+	}
+
+	/** Posts a card behind its full-text parts, which may have spent the channel's rate limit; without parts, once. */
+	#postBehind(parts: readonly string[], port: ChannelPort, target: PostTarget, card: OutboundMessage) {
+		return parts.length === 0 ? port.post(target, card) : postPatiently(port, target, card, this.#pause);
+	}
+
+	/** Calls the owner once where the card is, with the deadline and the summary on one line; a failed post is only logged. */
+	async #remind({ at, info }: AnyAsk, cardUrl: string | undefined, until: string): Promise<void> {
+		const line = info.summary.replace(/\s+/g, " ").trim();
+		const short = line.length > REMINDER_SUMMARY_LIMIT ? `${cutCodePointSafe(line, REMINDER_SUMMARY_LIMIT)}…` : line;
+		const link = cardUrl === undefined ? "" : ` (<${cardUrl}|카드 보기>)`;
+		await this.#send("approval_reminder_failed", at, () => {
+			const port = this.#port(at.channel);
+			const text = `${port.mentionUser(this.#ownerOf(at.channel))} ⏰ 승인 요청이 아직 열려 있습니다 — ${until}까지 답이 없으면 거부로 처리됩니다\n${short}${link}`;
+			return port.post({ conversationId: at.channel }, { text });
+		});
+	}
+
+	/**
+	 * The mirror card in the asking thread after its full-text parts, its buttons carrying the canonical card's key;
+	 * `undefined` when any post failed (the caller falls back to the pointer line).
+	 */
+	async #postMirror(origin: ApprovalOrigin, fullParts: readonly string[], card: OutboundMessage) {
+		const { channel } = origin;
+		try {
+			const port = this.#port(channel);
+			const target = targetOf(origin);
+			if (fullParts.length === 0) return await port.post(target, card);
+			await postFullText(port, target, fullParts, this.#pause);
+			return await postPatiently(port, target, card, this.#pause);
+		} catch (error) {
+			this.#options.log.warn("approval_mirror_failed", { channel, error: String(error) });
+			return undefined;
+		}
+	}
+
+	/** The mirror goes on the ledger row too, so a restart expiry can rewrite it; a failure only loses that rewrite. */
+	#keepMirror({ id, at, cards, recorded }: AnyAsk, mirror: MessageRef): void {
+		cards.push(mirror);
+		if (recorded)
+			this.#try("approval_mirror_record_failed", { id }, () =>
+				this.#options.store.setApprovalMirrorRef(id, `${mirror.conversationId}:${mirror.messageId}`),
+			);
+		this.#options.log.info("approval_mirrored", { ...at, mirror: mirror.messageId });
+	}
+
+	/** One pointer line in the asking thread (or the channel's main view) naming the escalation card; best effort. */
+	#postPointer(origin: ApprovalOrigin, { at, info }: AnyAsk, cardUrl: string | undefined) {
+		const link = cardUrl === undefined ? "" : ` (<${cardUrl}|카드 보기>)`;
+		const firstLine = cutCodePointSafe(info.summary.split("\n")[0] ?? "", 200);
+		const text = `🔐 승인 요청을 <#${at.channel}>에 올렸습니다 — ${firstLine}${link}`;
+		return this.#send("approval_pointer_failed", { channel: origin.channel }, () =>
+			this.#port(origin.channel).post(targetOf(origin), { text }),
+		);
 	}
 
 	/**
@@ -721,220 +649,139 @@ export class ApprovalBroker {
 	async choose(
 		origin: ApprovalOrigin,
 		card: ChoiceCard,
-		options: { signal?: AbortSignal | undefined } = {},
+		{ signal }: { signal?: AbortSignal | undefined } = {},
 	): Promise<ChoiceCardHandle> {
-		const { signal } = options;
 		const { log, store } = this.#options;
 		const port = this.#port(origin.channel);
-		// omp's dialog timeout is any number; past the timer limit setTimeout would fire at once and the deadline
-		// line could not format the date (RangeError), so the card is held open at most that long.
-		const timeoutMs = Math.min(
-			card.timeoutMs ?? this.#options.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
-			MAX_TIMER_DELAY_MS,
-		);
-		let body = cutCodePointSafe(redact(card.text), CARD_LIMIT);
-		const note = `⏳ ${this.#deadline.format(this.#clock.now() + timeoutMs)}까지 답이 없으면 ${card.fallback}로 처리됩니다`;
-		const target = {
-			conversationId: origin.channel,
-			...(origin.threadTs === undefined ? {} : { threadId: origin.threadTs }),
-		};
-		// A body over Discord's plain content limit goes as an embed body; reply-only cards carry the deadline in the text.
-		const useCard = body.length + note.length + 1 > CARD_BODY_LIMIT;
+		const timeoutMs = this.#timeoutMs(card.timeoutMs);
+		const target = targetOf(origin);
 		const posting = this.#clock.now();
-		const posted = await port.post(
-			target,
-			useCard
-				? choiceMessage({ text: body, note, buttons: [], card: true })
-				: { text: card.buttons.length === 0 ? `${body}\n${note}` : body },
+		const note = `⏳ ${this.#time.format(posting + timeoutMs)}까지 답이 없으면 ${card.fallback}로 처리됩니다`;
+		let body = shownText(card.text, CARD_LIMIT);
+		let open = card.buttons.length;
+		const useCard = body.length + note.length + 1 > CARD_BODY_LIMIT;
+		const render = (buttons: readonly ActionButton[]) => choiceMessage({ text: body, note, buttons, card: useCard });
+		const posted = await port.post(target, useCard || open === 0 ? render([]) : { text: body });
+		const createdAt = this.#clock.now();
+		const ask = new OpenAsk<ChoiceResult>(
+			posted,
+			{ kind: "choice", origin, summary: cutCodePointSafe(body, SUMMARY_LIMIT) },
+			{ timeout: { kind: "timeout" }, cancelled: { kind: "cancelled" } },
+			() => wake.resolve(),
 		);
-		const channel = posted.conversationId;
-		const ts = posted.messageId;
-		const key = `${channel}:${ts}`;
-		const now = this.#clock.now();
-		const render = (text: string, labels: readonly string[]) => {
-			const buttons = labels.map((label, index) => ({
-				actionId: choiceActionId(index, channel, ts),
-				label: cutCodePointSafe(redact(label), BUTTON_LABEL_LIMIT),
-				value: String(index),
-				...(card.recommended?.includes(index) ? { style: "primary" as const } : {}),
-			}));
-			return choiceMessage({ text, note, buttons, card: useCard });
-		};
-		try {
-			store.createApproval({
-				approvalId: key,
-				channel,
-				messageTs: ts,
-				summary: cutCodePointSafe(body, SUMMARY_LIMIT),
-				createdAt: now,
-				expiresAt: now + timeoutMs + CHOICE_LEDGER_GRACE_MS,
-				kind: "choice",
-				originKey: origin.originKey,
-				...(origin.threadTs === undefined ? {} : { originThreadRef: `${origin.channel}:${origin.threadTs}` }),
-			});
-		} catch (error) {
-			log.warn("choice_record_failed", { channel, ts, error: String(error) });
-		}
-		const warn = (p: Promise<unknown>, ev: string) =>
-			p.catch((error) => log.warn(ev, { channel, ts, error: String(error) }));
-		const queue: Array<{ result: ChoiceResult; source?: ChoiceSource | undefined; dropped: number }> = [];
-		let wake: (() => void) | undefined;
-		let ended: ChoiceResult | undefined;
-		let closed = false;
+		const { id, at } = ask;
+		const face = (labels: readonly string[]) =>
+			render(
+				labels.map((label, index) => ({
+					actionId: choiceActionId(index, at.channel, at.ts),
+					label: buttonLabel(label),
+					value: String(index),
+					...(card.recommended?.includes(index) ? { style: "primary" as const } : {}),
+				})),
+			);
+		this.#record(ask, "choice", { createdAt, expiresAt: createdAt + timeoutMs + CHOICE_LEDGER_GRACE_MS });
+		const queue: Array<{ event: ChoiceEvent; source: ChoiceSource; dropped: number }> = [];
+		let wake = Promise.withResolvers<void>();
 		let hinted = false;
+		let closed = false;
 		/** The latest card-thread reply the card read: the ledger's `reply_ts`, so its backfill replay is a duplicate. */
 		let replyTs: string | undefined;
-		const enqueue = (result: ChoiceResult, source?: ChoiceSource, dropped = 0): void => {
-			queue.push({ result, source, dropped });
-			wake?.();
-		};
+		/** Logs a platform call that failed; one that throws outright goes to the caller (`cardWrite`). */
+		const warn = (sent: Promise<unknown>, event: string) => this.#send(event, at, () => sent);
 		/** Tells the owner, once an answer is read (or a card reply refused), that its files went nowhere. */
 		const tellDropped = (count: number): void => {
 			if (count === 0) return;
 			const text = `📎 카드 답장에 붙은 첨부 ${count}개는 받지 않았습니다. 필요하면 대화에 따로 올려 주세요`;
 			void warn(port.post(target, { text }), "choice_files_notice_failed");
 		};
-		const end = (result: { kind: "timeout" } | { kind: "cancelled" }): void => {
-			if (ended !== undefined || closed) return;
-			ended = result;
-			enqueue(result);
-		};
-		// A card with omp's deadline must end before omp's own timer, which picks the defaults and drops the answers given
-		// so far: the time the post took comes out.
-		const held = origin.noAutoPick === true || card.timeoutMs !== undefined ? this.#clock.now() - posting : 0;
-		const timer = this.#timers.set(() => end({ kind: "timeout" }), Math.max(timeoutMs - held, 0));
-		const onAbort = () => end({ kind: "cancelled" });
-		signal?.addEventListener("abort", onAbort, { once: true });
-		const clipLabels = (labels: readonly string[]) =>
-			labels.map((l) => cutCodePointSafe(redact(l), BUTTON_LABEL_LIMIT));
-		const pending: ChoicePending = {
-			originKey: origin.originKey,
-			opRef: origin.opRef,
-			buttons: card.buttons.length,
-			buttonLabels: clipLabels(card.buttons),
-			recommended: card.recommended,
-			card: posted,
-			end,
-			push: (event, source) => {
-				if (closed || ended !== undefined) return false;
-				if (event.kind === "choice") {
-					enqueue(event, source);
-					return true;
-				}
+		ask.take = (event, source) => {
+			if (!ask.open) return false;
+			let dropped = 0;
+			if (event.kind === "text") {
 				const { text, files = [] } = event;
-				const dropped = card.takesFiles?.(text) === true ? 0 : files.length;
+				dropped = card.takesFiles?.(text) === true ? 0 : files.length;
 				if ((dropped > 0 && text.trim() === "") || card.acceptsText?.(text, files.length > 0) === false) {
 					if (card.rejectHint !== undefined && !hinted) {
 						hinted = true;
 						body = `${body}\n${card.rejectHint}`;
-						port.edit(posted, render(body, card.buttons)).catch((error) => {
-							log.warn("choice_hint_failed", { channel, ts, error: String(error) });
-						});
+						void warn(port.edit(posted, face(card.buttons)), "choice_hint_failed");
 					}
-					log.info("choice_text_refused", { channel, ts });
+					log.info("choice_text_refused", at);
 					// A refused card reply is ignored, files and all; a conversation message goes its normal way with them.
-					if (source?.replyTs !== undefined) tellDropped(files.length);
-					source?.onRead?.(false);
+					if (source.replyTs !== undefined) tellDropped(files.length);
+					source.onRead?.(false);
 					return false;
 				}
-				enqueue(dropped > 0 ? { kind: "text", text } : event, source, dropped);
-				return true;
-			},
-			isOpen: () => !closed && ended === undefined,
-			replies: new Set(),
+				if (dropped > 0) event = { kind: "text", text };
+			}
+			queue.push({ event, source, dropped });
+			wake.resolve();
+			return true;
 		};
-		this.#choices.set(key, pending);
-		const release = (): void => {
-			closed = true;
-			this.#timers.clear(timer);
-			signal?.removeEventListener("abort", onAbort);
-			this.#choices.delete(key);
-			// Inputs the card never read (a reply right behind the click that closed a select) go back to their sender.
-			const unread = queue.filter((entry) => entry.source?.onRead !== undefined);
-			queue.splice(0, queue.length, ...queue.filter((entry) => entry.source?.onRead === undefined));
-			if (unread.length > 0) log.info("choice_reply_unread", { channel, ts, count: unread.length });
-			for (const entry of unread) entry.source?.onRead?.(false);
-		};
+		ask.click = (index, user) =>
+			(index < open && ask.take({ kind: "choice", index }, {})) || this.#ignoreClick("choice", user, "not_open");
+		// A card with omp's deadline must end before omp's own timer, which picks the defaults and drops the answers given
+		// so far: the time the post took comes out.
+		const spent = origin.noAutoPick === true || card.timeoutMs !== undefined ? this.#clock.now() - posting : 0;
+		const release = this.#wait(ask, Math.max(timeoutMs - spent, 0), signal);
 		try {
-			if (card.buttons.length > 0) await port.edit(posted, render(body, card.buttons));
+			if (open > 0) await port.edit(posted, face(card.buttons));
 		} catch (error) {
-			log.warn("choice_buttons_failed", { channel, ts, error: String(error) });
+			log.warn("choice_buttons_failed", { ...at, error: String(error) });
 		}
-		log.info("choice_requested", { channel, ts, origin: origin.originKey, buttons: card.buttons.length });
-		if (signal?.aborted) onAbort();
+		log.info("choice_requested", { ...at, origin: origin.originKey, buttons: card.buttons.length });
+		if (signal?.aborted) ask.end("cancelled");
 		return {
 			next: async () => {
 				for (;;) {
 					const head = queue.shift();
 					if (head !== undefined) {
-						const { result, source, dropped } = head;
-						// A terminal result stays readable: every later read returns it too.
-						if (result.kind === "timeout" || result.kind === "cancelled") queue.unshift(head);
-						if (source?.replyTs !== undefined) replyTs = source.replyTs;
-						source?.onRead?.(true);
-						tellDropped(dropped);
-						return result;
+						replyTs = head.source.replyTs ?? replyTs;
+						head.source.onRead?.(true);
+						tellDropped(head.dropped);
+						return head.event;
 					}
-					const arrived = Promise.withResolvers<void>();
-					wake = arrived.resolve;
-					await arrived.promise;
-					wake = undefined;
+					// Read last and kept: every later read returns it too.
+					if (ask.outcome !== undefined) return ask.outcome;
+					wake = Promise.withResolvers();
+					await wake.promise;
 				}
 			},
 			update: async (text, labels) => {
 				if (closed) return;
-				body = cutCodePointSafe(redact(text), CARD_LIMIT);
-				pending.buttons = labels.length;
-				pending.buttonLabels = clipLabels(labels);
-				const msg = labels.length === 0 ? { ...render(body, labels), buttons: [] } : render(body, labels);
-				await warn(port.edit(posted, msg), "choice_update_failed");
+				body = shownText(text, CARD_LIMIT);
+				open = labels.length;
+				const shown = labels.length === 0 ? { ...face(labels), buttons: [] } : face(labels);
+				await warn(port.edit(posted, shown), "choice_update_failed");
 			},
 			notice: async (text) => {
-				if (!closed)
-					await warn(port.post(target, { text: cutCodePointSafe(redact(text), 400) }), "choice_notice_failed");
+				if (!closed) await warn(port.post(target, { text: shownText(text, 400) }), "choice_notice_failed");
 			},
 			close: async (finalLine, answer) => {
 				if (closed) return;
+				closed = true;
+				const answered = ask.open;
+				ask.open = false;
 				release();
-				try {
-					if (answer === undefined) store.decideApproval(key, "expired", this.#clock.now());
-					else store.replyApproval(key, replyTs ?? `choice:${ts}`, answer, this.#clock.now());
-				} catch (error) {
-					log.warn("choice_decide_failed", { channel, ts, error: String(error) });
-				}
-				log.info("choice_resolved", {
-					channel,
-					ts,
-					outcome: ended?.kind ?? (answer === undefined ? "closed" : "answered"),
-				});
-				const finalText = `${body}\n${cutCodePointSafe(redact(finalLine), 400)}`;
+				// Inputs the card never read (a reply right behind the click that closed a select) go back to their sender.
+				const unread = queue.filter((entry) => entry.source.onRead !== undefined);
+				queue.splice(0, queue.length, ...queue.filter((entry) => entry.source.onRead === undefined));
+				if (unread.length > 0) log.info("choice_reply_unread", { ...at, count: unread.length });
+				for (const entry of unread) entry.source.onRead?.(false);
+				this.#try("choice_decide_failed", at, () =>
+					answer === undefined
+						? store.decideApproval(id, "expired", this.#clock.now())
+						: store.replyApproval(id, replyTs ?? `choice:${at.ts}`, answer, this.#clock.now()),
+				);
+				const outcome = answered ? (answer === undefined ? "closed" : "answered") : ask.outcome?.kind;
+				log.info("choice_resolved", { ...at, outcome });
+				const text = `${body}\n${shownText(finalLine, 400)}`;
 				// A card edit keeps the result in the embed body; plain mode keeps it in the content and clears the buttons.
-				const finalMsg = useCard ? { text: "", body: finalText } : { text: finalText, buttons: [] };
-				await warn(port.edit(posted, finalMsg), "choice_final_update_failed");
-				if (ended === undefined && answer !== undefined) this.#ownerAnswered(origin);
+				const settled = useCard ? { text: "", body: text } : { text, buttons: [] };
+				await warn(port.edit(posted, settled), "choice_final_update_failed");
+				if (answered && answer !== undefined) this.#ownerAnswered(origin);
 			},
 		};
-	}
-
-	/** An answered card closed in the origin's thread: the daemon shows "working" again while the turn goes on. */
-	#ownerAnswered(origin: ApprovalOrigin | undefined): void {
-		if (origin?.threadTs === undefined) return;
-		this.#options.onOwnerAnswered?.({ originKey: origin.originKey, threadRef: `${origin.channel}:${origin.threadTs}` });
-	}
-
-	/** Choice and tracked secret cards of `originKey` still waiting for the owner (scoped to `opRef` when given). */
-	openDialogs(originKey: string, opRef?: string): number {
-		const choices = [...this.#choices.values()].filter(
-			(choice) => choice.originKey === originKey && choice.isOpen() && matchesTurnOp(choice.opRef, opRef),
-		).length;
-		const secrets = [...this.#secretDialogs.values()].filter(
-			(dialog) =>
-				dialog.originKey === originKey &&
-				dialog.trackDialog &&
-				!dialog.isSettled() &&
-				matchesTurnOp(dialog.opRef, opRef),
-		).length;
-		return choices + secrets;
 	}
 
 	/**
@@ -948,111 +795,170 @@ export class ApprovalBroker {
 		options: SecretModalOptions,
 		opts: SecretRequestOptions = {},
 	): Promise<SecretModalResult | undefined> {
-		const { log } = this.#options;
 		const port = this.#port(origin.channel);
-		const requestModal = port.requestSecretModal?.bind(port);
-		if (requestModal === undefined) return undefined;
-		let handle: SecretModalHandle | undefined;
-		try {
-			handle = requestModal(options);
-		} catch (error) {
-			log.warn("secret_modal_request_failed", { channel: origin.channel, error: String(error) });
-			return undefined;
-		}
-		if (handle === undefined) return undefined;
-		const target = {
-			conversationId: origin.channel,
-			...(origin.threadTs === undefined ? {} : { threadId: origin.threadTs }),
-		};
-		const cardText = cutCodePointSafe(
-			redact(
-				opts.cardText ??
-					`🔒 ${options.title}\n아래 버튼을 눌러 모달에서 비밀값을 입력하세요. 비밀값을 채팅에 쓰지 마세요.`,
-			),
+		const modal = this.#try("secret_modal_request_failed", { channel: origin.channel }, () =>
+			port.requestSecretModal?.(options),
+		);
+		if (modal === undefined) return undefined;
+		const text = shownText(
+			opts.cardText ??
+				`🔒 ${options.title}\n아래 버튼을 눌러 모달에서 비밀값을 입력하세요. 비밀값을 채팅에 쓰지 마세요.`,
 			CARD_LIMIT,
 		);
-		const buttonLabel = cutCodePointSafe(redact(opts.buttonLabel ?? "🔒 비밀 입력"), BUTTON_LABEL_LIMIT);
+		const label = buttonLabel(opts.buttonLabel ?? "🔒 비밀 입력");
 		let posted: MessageRef;
 		try {
-			posted = await port.post(target, {
-				text: cardText,
-				buttons: [{ actionId: handle.customId, label: buttonLabel, style: "primary" }],
-			});
+			const buttons: ActionButton[] = [{ actionId: modal.customId, label, style: "primary" }];
+			posted = await port.post(targetOf(origin), { text, buttons });
 		} catch (error) {
-			handle.cancel();
+			modal.cancel();
 			throw error;
 		}
-		const outcome = Promise.withResolvers<SecretModalResult>();
-		let settled = false;
-		const settle = (result: SecretModalResult): void => {
-			if (settled) return;
-			settled = true;
-			outcome.resolve(result);
-		};
-		const key = `${posted.conversationId}:${posted.messageId}`;
-		const dialog: PendingSecretDialog = {
-			originKey: origin.originKey,
-			opRef: origin.opRef,
-			card: posted,
-			handle,
-			trackDialog: opts.trackDialog !== false,
-			cut: false,
-			isSettled: () => settled,
-			settle,
-		};
-		this.#secretDialogs.set(key, dialog);
-		const modal = handle;
-		const timer = this.#timers.set(
-			() => {
-				modal.cancel();
-				settle({ ok: false, reason: "expired" });
-			},
-			Math.min(options.ttlMs ?? DEFAULT_SECRET_MODAL_TTL_MS, MAX_TIMER_DELAY_MS),
+		const ask = new OpenAsk<SecretModalResult>(
+			posted,
+			{ kind: "secret", origin, summary: text, tracked: opts.trackDialog !== false },
+			{ timeout: { ok: false, reason: "expired" }, cancelled: { ok: false, reason: "cancelled" } },
+			() => modal.cancel(),
 		);
-		const onAbort = () => {
-			modal.cancel();
-			settle({ ok: false, reason: "cancelled" });
-		};
-		opts.signal?.addEventListener("abort", onAbort, { once: true });
-		if (opts.signal?.aborted === true) onAbort();
-		modal.promise.then(settle, (error) => {
-			log.warn("secret_modal_failed", { channel: posted.conversationId, ts: posted.messageId, error: String(error) });
-			settle({ ok: false, reason: "cancelled" });
-		});
-		try {
-			opts.onPosted?.(posted);
-		} catch (error) {
-			log.warn("secret_modal_on_posted_failed", { channel: posted.conversationId, error: String(error) });
-		}
-		let result: SecretModalResult;
-		try {
-			result = await outcome.promise;
-		} finally {
-			this.#timers.clear(timer);
-			opts.signal?.removeEventListener("abort", onAbort);
-			this.#secretDialogs.delete(key);
-		}
-		const cut = dialog.cut || this.#cutSecretDialogs.delete(dialog);
-		if (cut) return { ok: false, reason: "cancelled" };
+		const { at } = ask;
+		const ttlMs = Math.min(options.ttlMs ?? DEFAULT_SECRET_MODAL_TTL_MS, MAX_TIMER_DELAY_MS);
+		const release = this.#wait(ask, ttlMs, opts.signal);
+		if (opts.signal?.aborted === true) ask.end("cancelled");
+		modal.promise.then(
+			(typed) => ask.settle(typed),
+			(error) => {
+				this.#options.log.warn("secret_modal_failed", { ...at, error: String(error) });
+				ask.settle({ ok: false, reason: "cancelled" });
+			},
+		);
+		this.#try("secret_modal_on_posted_failed", { channel: at.channel }, () => opts.onPosted?.(posted));
+		const result = await ask.result;
+		release();
+		if (ask.cut) return { ok: false, reason: "cancelled" };
+		let line = !result.ok && result.reason === "expired" ? "⏱️ 시간 초과" : "🚫 취소됨";
 		if (result.ok) {
 			if (opts.indexValue !== false) indexSecretValue(result.value);
 			this.#ownerAnswered(origin);
+			line = `✅ 비밀값 수신 완료 (${result.value.length}자)`;
 		}
-		const statusLine = result.ok
-			? `✅ 비밀값 수신 완료 (${result.value.length}자)`
-			: result.reason === "expired"
-				? "⏱️ 시간 초과"
-				: "🚫 취소됨";
 		try {
-			await port.edit(posted, { text: statusLine, buttons: [] });
+			await port.edit(posted, { text: line, buttons: [] });
 		} catch (error) {
-			log.warn("secret_modal_card_edit_failed", {
-				channel: posted.conversationId,
-				ts: posted.messageId,
-				error: String(error),
-			});
+			this.#options.log.warn("secret_modal_card_edit_failed", { ...at, error: String(error) });
 		}
 		return result;
+	}
+
+	/** Choice and tracked secret cards of `originKey` still waiting for the owner (scoped to `opRef` when given). */
+	openDialogs(originKey: string, opRef?: string): number {
+		return this.#dialogsOf(originKey, opRef).filter((ask) => ask.info.tracked !== false).length;
+	}
+
+	#dialogsOf(originKey: string, opRef: string | undefined): AnyAsk[] {
+		return [...this.#open.values()].filter(
+			({ open, info: { kind, origin } }) =>
+				open && kind !== "approval" && origin?.originKey === originKey && matchesTurnOp(origin.opRef, opRef),
+		);
+	}
+
+	/**
+	 * The owner's plain message in the asking conversation answers its one open choice card (scoped to `opRef` when
+	 * given). Resolves true once the card has read it; false when there is no single open card or the card closed
+	 * before reading it (a select answered by a click a moment earlier) — the caller then delivers the message the
+	 * normal way.
+	 */
+	answerDialog(originKey: string, text: string, opRef?: string): Promise<boolean> {
+		const [only, ...more] = this.#dialogsOf(originKey, opRef).filter((ask) => ask.info.kind === "choice");
+		const { typed, files } = splitOwnerText(text);
+		// Only what the owner typed or attached can answer: a bare forward goes its normal way.
+		if (typed.trim() === "" && files.length === 0 && text.trim() !== "") return Promise.resolve(false);
+		const read = Promise.withResolvers<boolean>();
+		const taken = more.length === 0 && only?.take(textEvent(typed, files), { onRead: read.resolve });
+		return taken ? read.promise : Promise.resolve(false);
+	}
+
+	/**
+	 * A planned restart cut: every pending request's ledger row is expired (the next boot leaves its card alone), a later
+	 * click or reply is no longer taken as its answer (even when the row could not be expired) and its cards say
+	 * {@link RESTART_CUT_CARD_TEXT} without buttons; a card that cannot be edited gets the line as a reply in its thread
+	 * instead. The waiting tool calls stay open (a secret's modal is cancelled) — the restart ends them. Returns how many
+	 * requests were withdrawn.
+	 */
+	async cancelForRestart(): Promise<number> {
+		const epoch = this.#cutEpoch;
+		const now = this.#clock.now();
+		const note = `${RESTART_CUT_CARD_TEXT} · ${this.#time.format(now)}`;
+		let count = 0;
+		for (const kind of KINDS) {
+			const asks = this.#ofKind(kind).filter((ask) => ask.open);
+			// Open choice cards count together, also when `settleCutWaits` stops the cut before it reached them all.
+			if (kind === "choice") count += asks.length;
+			for (const ask of asks) {
+				if (epoch !== this.#cutEpoch) break;
+				const { id } = ask;
+				const cards = [...ask.cards];
+				ask.cut = true;
+				this.#cut.add(ask);
+				this.#expireRow(ask, now, "approval_cut_ledger_failed");
+				// Before the edit: an answer that arrives while it is in flight must not reach the dying turn.
+				if (kind === "choice") this.#open.delete(id);
+				// The modal's own end settles a cut secret.
+				if (kind === "secret") ask.onEnd();
+				const message =
+					kind === "approval" ? ledgerCard(ask.info.summary, note) : { text: RESTART_CUT_CARD_TEXT, buttons: [] };
+				for (const card of cards) if (epoch === this.#cutEpoch) await this.#cutCard(card, message);
+				this.#options.log.info("approval_cut", { id });
+				if (kind !== "choice") count += 1;
+			}
+		}
+		return count;
+	}
+
+	/** Shows a cut on one card, or under it when it cannot be edited, so the owner still sees the withdrawal. */
+	async #cutCard(ref: MessageRef, message: OutboundMessage): Promise<void> {
+		const { conversationId: channel, messageId: ts } = ref;
+		const { log } = this.#options;
+		try {
+			await this.#port(channel).edit(ref, message);
+		} catch (error) {
+			log.warn("approval_cut_card_failed", { channel, ts, error: String(error) });
+			try {
+				const under = { conversationId: channel, threadId: ts };
+				await this.#port(channel).post(under, { text: RESTART_CUT_CARD_TEXT });
+			} catch (postError) {
+				log.warn("approval_cut_notice_failed", { channel, error: String(postError) });
+			}
+		}
+	}
+
+	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. A cut secret already ended as cancelled. */
+	settleCutWaits(): void {
+		this.#cutEpoch += 1;
+		for (const ask of byKind(this.#cut)) {
+			ask.cut = ask.info.kind === "secret";
+			ask.end("timeout");
+		}
+		this.#cut.clear();
+	}
+
+	/**
+	 * Synchronously withdraws every pending approval, choice card, secret dialog and held input owned strictly by
+	 * `(originKey, opRef)`. Cards without an `opRef` (standalone `!secret`) or belonging to another turn stay open.
+	 */
+	withdrawForTurn(originKey: string, opRef: string, reason = "turn_ended"): number {
+		const now = this.#clock.now();
+		let count = 0;
+		for (const ask of byKind(this.#open.values())) {
+			const { origin } = ask.info;
+			if (origin?.originKey !== originKey || origin.opRef !== opRef || !ask.open) continue;
+			this.#open.delete(ask.key);
+			this.#expireRow(ask, now, "approval_withdraw_ledger_failed");
+			ask.end("cancelled");
+			count += 1;
+		}
+		this.dropInput(originKey, reason, opRef);
+		if (count > 0) this.#options.log.info("turn_approvals_withdrawn", { origin: originKey, opRef, count, reason });
+		return count;
 	}
 
 	/**
@@ -1067,183 +973,42 @@ export class ApprovalBroker {
 	takeInput(originKey: string, opRef: string | undefined): string | undefined {
 		const held = this.#heldInput.get(originKey);
 		if (held === undefined) return undefined;
-		this.#heldInput.delete(originKey);
-		if (held.opRef !== opRef || this.#clock.now() - held.at > HELD_INPUT_TTL_MS) {
-			const reason = held.opRef !== opRef ? "other_turn" : "expired";
-			this.#options.log.info("dialog_pending_text_dropped", { origin: originKey, reason });
+		const expired = this.#clock.now() - held.at > HELD_INPUT_TTL_MS;
+		if (held.opRef !== opRef || expired) {
+			this.dropInput(originKey, held.opRef !== opRef ? "other_turn" : "expired");
 			return undefined;
 		}
+		this.#heldInput.delete(originKey);
 		return held.text;
-	}
-
-	/** Waits for a card write behind an answer the owner gave: a failure is logged and never costs that answer. */
-	async cardWrite(origin: ApprovalOrigin, write: Promise<void>): Promise<void> {
-		try {
-			await write;
-		} catch (error) {
-			this.#options.log.warn("choice_card_write_failed", { origin: origin.originKey, error: String(error) });
-		}
-	}
-
-	/** Files the `ask` questions the deadline answered for the dashboard; a ledger failure is logged, the dialog goes on. */
-	recordAutoChoices(origin: ApprovalOrigin, picks: ReadonlyArray<{ question: string; chosen: string }>): void {
-		const createdAt = this.#clock.now();
-		const threadRef = origin.threadTs === undefined ? undefined : `${origin.channel}:${origin.threadTs}`;
-		for (const pick of picks) {
-			try {
-				this.#options.store.addAutoChoice({
-					originKey: origin.originKey,
-					threadRef,
-					question: cutCodePointSafe(redact(pick.question), FIELD_LIMIT),
-					chosen: cutCodePointSafe(redact(pick.chosen), FIELD_LIMIT),
-					createdAt,
-				});
-			} catch (error) {
-				this.#options.log.warn("auto_choice_record_failed", { origin: origin.originKey, error: String(error) });
-			}
-		}
 	}
 
 	/** Drops a held text that will not be used (the next dialog is no `input`, or the turn ended); scoped to `opRef` when given. */
 	dropInput(originKey: string, reason: string, opRef?: string): void {
 		const held = this.#heldInput.get(originKey);
-		if (held === undefined) return;
-		if (opRef !== undefined && held.opRef !== opRef) return;
+		if (held === undefined || (opRef !== undefined && held.opRef !== opRef)) return;
 		this.#heldInput.delete(originKey);
 		this.#options.log.info("dialog_pending_text_dropped", { origin: originKey, reason });
 	}
 
-	/**
-	 * Synchronously withdraws every pending approval, choice card, secret dialog and held input owned strictly by
-	 * `(originKey, opRef)`. Cards without an `opRef` (standalone `!secret`) or belonging to another turn stay open.
-	 */
-	withdrawForTurn(originKey: string, opRef: string, reason = "turn_ended"): number {
-		const { store, log } = this.#options;
-		const now = this.#clock.now();
-		let count = 0;
-		for (const [key, pending] of [...this.#pending]) {
-			if (pending.originKey !== originKey || pending.opRef !== opRef || pending.isSettled()) continue;
-			this.#pending.delete(key);
-			if (pending.recorded) {
-				try {
-					store.decideApproval(key, "expired", now);
-				} catch (error) {
-					log.warn("approval_withdraw_ledger_failed", { id: key, error: String(error) });
-				}
-			}
-			pending.withdraw();
-			count += 1;
-		}
-		for (const [key, choice] of [...this.#choices]) {
-			if (choice.originKey !== originKey || choice.opRef !== opRef || !choice.isOpen()) continue;
-			this.#choices.delete(key);
-			try {
-				store.decideApproval(key, "expired", now);
-			} catch (error) {
-				log.warn("approval_withdraw_ledger_failed", { id: key, error: String(error) });
-			}
-			choice.end({ kind: "cancelled" });
-			count += 1;
-		}
-		for (const [key, dialog] of [...this.#secretDialogs]) {
-			if (dialog.originKey !== originKey || dialog.opRef !== opRef || dialog.isSettled()) continue;
-			this.#secretDialogs.delete(key);
-			dialog.handle.cancel();
-			dialog.settle({ ok: false, reason: "cancelled" });
-			count += 1;
-		}
-		this.dropInput(originKey, reason, opRef);
-		if (count > 0) log.info("turn_approvals_withdrawn", { origin: originKey, opRef, count, reason });
-		return count;
+	/** Waits for a card write behind an answer the owner gave: a failure is logged and never costs that answer. */
+	cardWrite(origin: ApprovalOrigin, write: Promise<void>): Promise<void> {
+		return this.#send("choice_card_write_failed", { origin: origin.originKey }, () => write);
 	}
 
-	/**
-	 * The owner's plain message in the asking conversation answers its one open choice card (scoped to `opRef` when
-	 * given). Resolves true once the card has read it; false when there is no single open card or the card closed
-	 * before reading it (a select answered by a click a moment earlier) — the caller then delivers the message the
-	 * normal way.
-	 */
-	answerDialog(originKey: string, text: string, opRef?: string): Promise<boolean> {
-		const open = [...this.#choices.values()].filter(
-			(choice) => choice.originKey === originKey && choice.isOpen() && matchesTurnOp(choice.opRef, opRef),
-		);
-		const only = open.length === 1 ? open[0] : undefined;
-		const { typed, files } = splitOwnerText(text);
-		// Only what the owner typed or attached can answer: a bare forward goes its normal way.
-		if (typed.trim() === "" && files.length === 0 && text.trim() !== "") return Promise.resolve(false);
-		const read = Promise.withResolvers<boolean>();
-		return only?.push(textEvent(typed, files), { onRead: read.resolve }) === true
-			? read.promise
-			: Promise.resolve(false);
-	}
-
-	/**
-	 * The mirror card in the asking thread after its full-text parts, its buttons carrying the canonical card's key;
-	 * `undefined` when any post failed (the caller falls back to the pointer line).
-	 */
-	async #postMirror(
-		channel: string,
-		threadTs: string,
-		fullParts: readonly string[],
-		card: OutboundMessage,
-	): Promise<MessageRef | undefined> {
-		try {
-			const port = this.#port(channel);
-			const target = { conversationId: channel, threadId: threadTs };
-			if (fullParts.length === 0) return await port.post(target, card);
-			await postFullText(port, target, fullParts, this.#pause);
-			return await postPatiently(port, target, card, this.#pause);
-		} catch (error) {
-			this.#options.log.warn("approval_mirror_failed", { channel, error: String(error) });
-			return undefined;
-		}
-	}
-
-	/** Calls the owner once where the card is; a failed post is only logged (nothing waits on the timer). */
-	async #remind(card: MessageRef, shown: string, cardUrl: string | undefined, expiresAt: number): Promise<void> {
-		const channel = card.conversationId;
-		try {
-			const port = this.#port(channel);
-			const mention = port.mentionUser(this.#ownerOf(channel));
-			await port.post(
-				{ conversationId: channel },
-				{ text: reminderNote(mention, shown, cardUrl, expiresAt, this.#deadline) },
+	/** Files the `ask` questions the deadline answered for the dashboard; a ledger failure is logged, the dialog goes on. */
+	recordAutoChoices(origin: ApprovalOrigin, picks: ReadonlyArray<{ question: string; chosen: string }>): void {
+		const { originKey } = origin;
+		const createdAt = this.#clock.now();
+		for (const pick of picks) {
+			this.#try("auto_choice_record_failed", { origin: originKey }, () =>
+				this.#options.store.addAutoChoice({
+					originKey,
+					threadRef: threadRefOf(origin),
+					question: shownText(pick.question, FIELD_LIMIT),
+					chosen: shownText(pick.chosen, FIELD_LIMIT),
+					createdAt,
+				}),
 			);
-		} catch (error) {
-			this.#options.log.warn("approval_reminder_failed", { channel, ts: card.messageId, error: String(error) });
-		}
-	}
-
-	/** The mirror goes on the ledger row, so a restart expiry can rewrite it too; a failure only loses that rewrite. */
-	#recordMirror(approvalId: string, mirror: MessageRef): void {
-		try {
-			this.#options.store.setApprovalMirrorRef(approvalId, `${mirror.conversationId}:${mirror.messageId}`);
-		} catch (error) {
-			this.#options.log.warn("approval_mirror_record_failed", { id: approvalId, error: String(error) });
-		}
-	}
-
-	/** One pointer line in the asking thread (or the channel's main view) naming the escalation card; best effort. */
-	async #postPointer(
-		origin: ApprovalOrigin,
-		cardChannel: string,
-		cardUrl: string | undefined,
-		shown: string,
-	): Promise<void> {
-		const { log } = this.#options;
-		try {
-			const port = this.#port(origin.channel);
-			const link = cardUrl === undefined ? "" : ` (<${cardUrl}|카드 보기>)`;
-			const firstLine = cutCodePointSafe(shown.split("\n")[0] ?? "", 200);
-			await port.post(
-				{
-					conversationId: origin.channel,
-					...(origin.threadTs === undefined ? {} : { threadId: origin.threadTs }),
-				},
-				{ text: `🔐 승인 요청을 <#${cardChannel}>에 올렸습니다 — ${firstLine}${link}` },
-			);
-		} catch (error) {
-			log.warn("approval_pointer_failed", { channel: origin.channel, error: String(error) });
 		}
 	}
 
@@ -1259,79 +1024,105 @@ export class ApprovalBroker {
 	 * A chat command (`!stop`) never answers a card either: it goes to the asking conversation, and the card closes only
 	 * if that command closes it.
 	 */
-	handleCardReply(reply: {
-		approvalId: string;
-		ts: string;
-		text: string;
-		/** Notes of the files sent with the reply; `"unfetched"`: there are some, and nothing was downloaded yet. */
-		files?: readonly string[] | "unfetched" | undefined;
-		injected?: boolean | undefined;
-	}): CardReplyResult | undefined {
+	handleCardReply({ approvalId: id, ts, text, files, injected }: CardReply): CardReplyResult | undefined {
 		const { store, log } = this.#options;
-		if (
-			reply.injected === true &&
-			(this.#choices.has(reply.approvalId) ||
-				this.#pending.has(reply.approvalId) ||
-				store.getApproval(reply.approvalId) !== undefined)
-		) {
-			log.warn("inject_card_reply_refused", { id: reply.approvalId, ts: reply.ts });
+		const ask = this.#open.get(id);
+		if (injected === true && (ask !== undefined || store.getApproval(id) !== undefined)) {
+			log.warn("inject_card_reply_refused", { id, ts });
 			return { kind: "injected_rejected" };
 		}
-		const row = store.getApproval(reply.approvalId);
+		const row = store.getApproval(id);
 		// A backfill replay of a reply the card took: consumed already.
-		if (row?.replyTs === reply.ts || this.#answers.store.hasCardAnswer(reply.approvalId, reply.ts))
-			return { kind: "duplicate" };
-		if (isCommandText(reply.text)) return this.#routeCommand(reply, row);
-		// An open choice card takes every reply in its thread as one more answer (an `ask` card may need several).
-		const choice = this.#choices.get(reply.approvalId);
-		if (choice?.replies.has(reply.ts)) return { kind: "duplicate" };
-		if (reply.files === "unfetched")
-			return choice === undefined && row?.originKey == null && !this.#pending.has(reply.approvalId)
-				? undefined
-				: { kind: "needs_files" };
-		if (choice?.push(textEvent(reply.text, reply.files), { replyTs: reply.ts })) {
-			choice.replies.add(reply.ts);
-			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
-			log.info("choice_reply", { id: reply.approvalId, ts: reply.ts });
+		if (row?.replyTs === ts || store.hasCardAnswer(id, ts)) return { kind: "duplicate" };
+		if (isCommandText(text)) {
+			// A card whose ledger write failed is still known while it is open.
+			const originKey = row?.originKey ?? ask?.info.origin?.originKey;
+			if (originKey === undefined) return undefined;
+			// Of the commands only a follow-up carries files.
+			if (files === "unfetched" && parseCommand(text)?.kind === "followup") return { kind: "needs_files" };
+			return { kind: "route", originKey, threadRef: row?.originThreadRef ?? undefined };
+		}
+		if (ask?.replies.has(ts)) return { kind: "duplicate" };
+		if (files === "unfetched") return ask === undefined && row?.originKey == null ? undefined : { kind: "needs_files" };
+		// An open choice card takes every reply in its thread as one more answer (an `ask` card may need several). No live
+		// waiter means no turn is left to answer: settling here would record `replied` for a request that never runs, and
+		// the sweep only touches `pending` rows, so the card would keep live-looking buttons forever. Route instead; the
+		// sweep expires the row and rewrites the card.
+		const answerable = ask?.info.kind === "choice" || row?.status === "pending";
+		if (answerable && ask?.take(textEvent(text, files), { replyTs: ts })) {
+			ask.replies.add(ts);
+			this.#recordAnswer(id, ts, "replied");
+			log.info(`${ask.info.kind}_reply`, { id, ts });
 			return { kind: "settled" };
 		}
 		// An open card that refused the text stays open: the reply is ignored, never settled as the card's answer.
-		if (choice?.isOpen()) return { kind: "duplicate" };
-		if (row === undefined) return undefined;
-		const pending = this.#pending.get(reply.approvalId);
-		// No live waiter means no turn is left to answer: the asking turn died with a restart and the boot sweep has
-		// not expired the row yet. Settling here would record `replied` for a request that never runs, and the sweep
-		// only touches `pending` rows, so the card would keep live-looking buttons forever. Route instead; the sweep
-		// expires the row and rewrites the card. A card withdrawn at a restart cut is the same: its turn is about to die.
-		const waiting = pending !== undefined && !pending.isSettled() && !this.#cut.has(reply.approvalId);
-		if (row.status === "pending" && waiting) {
-			const answer = withFiles(reply.text, reply.files);
-			if (!store.replyApproval(reply.approvalId, reply.ts, answer, this.#clock.now()))
-				return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
-			recordAnswer(this.#answers, reply.approvalId, reply.ts, "replied");
-			log.info("approval_reply", { id: reply.approvalId, ts: reply.ts });
-			pending.settle({ replied: answer });
-			return { kind: "settled" };
-		}
-		return row.originKey === null ? undefined : { kind: "route", originKey: row.originKey };
+		if (ask?.info.kind === "choice" && ask.open) return { kind: "duplicate" };
+		return row?.originKey == null ? undefined : { kind: "route", originKey: row.originKey };
 	}
 
-	/** Where a command written on the card `approvalId` runs: the conversation and thread that asked. */
-	#routeCommand(
-		{
-			approvalId,
-			text,
-			files,
-		}: { approvalId: string; text: string; files?: readonly string[] | "unfetched" | undefined },
-		row: ReturnType<ApprovalStore["getApproval"]>,
-	): CardReplyResult | undefined {
-		// A card whose ledger write failed is still known while it is open.
-		const originKey =
-			row?.originKey ?? this.#choices.get(approvalId)?.originKey ?? this.#pending.get(approvalId)?.originKey;
-		if (originKey === undefined) return undefined;
-		// Of the commands only a follow-up carries files.
-		if (files === "unfetched" && parseCommand(text)?.kind === "followup") return { kind: "needs_files" };
-		return { kind: "route", originKey, threadRef: row?.originThreadRef ?? undefined };
+	#ignoreClick(kind: "approval" | "choice", user: string, reason: string): false {
+		this.#options.log.info(`${kind}_click_ignored`, { user, reason });
+		return false;
+	}
+
+	/** True when the click was handled: it settled a request, was taken by a choice card, or repeated/contradicted an answer. */
+	handleAction(action: { actionId: string; userId: string; answerId?: string | undefined }): boolean {
+		const { log } = this.#options;
+		const { actionId, userId: user, answerId } = action;
+		const choice = parseChoiceActionId(actionId);
+		const approval = parseApprovalActionId(actionId);
+		const card = choice ?? approval;
+		// `다시 요청` belongs to the daemon (it feeds the asking thread), not to a pending request.
+		if (card === undefined || approval?.decision === "retry") return false;
+		const kind = choice === undefined ? "approval" : "choice";
+		if (user !== this.#ownerOf(card.channel)) {
+			log.warn(`${kind}_click_ignored`, { user, reason: "not_owner" });
+			return false;
+		}
+		const id = `${card.channel}:${card.ts}`;
+		const index = choice?.index ?? (approval?.decision === "approve" ? 0 : 1);
+		const value = choice === undefined ? (index === 0 ? "approved" : "denied") : `choice:${index}`;
+		if (this.#answerSeen(id, answerId, value)) return true;
+		const ask = this.#open.get(id);
+		if (ask?.info.kind !== kind)
+			return this.#ignoreClick(kind, user, choice === undefined ? "no_pending_request" : "not_open");
+		if (!ask.click(index, user)) return false;
+		this.#recordAnswer(id, answerId, value);
+		if (choice !== undefined) log.info("choice_click", { user, index });
+		return true;
+	}
+
+	/**
+	 * Judges an owner answer against the card's ledger: true when nothing more is to be done with it — a repeat of an
+	 * answer already taken is dropped silently, and a different value on a card the owner settled is refused with an
+	 * `answer_conflict` event and a line in the card's thread. Without an `answerId` (a platform that gives none) the
+	 * answer is judged by the card alone, as before.
+	 */
+	#answerSeen(card: string, answer: string | undefined, value: string): boolean {
+		if (answer === undefined) return false;
+		const { log, store } = this.#options;
+		const verdict = this.#try("card_answer_judge_failed", { card }, () =>
+			store.judgeCardAnswer(card, answer, value, this.#clock.now()),
+		);
+		if (verdict === undefined || verdict.kind === "new") return false;
+		if (verdict.kind === "duplicate") {
+			log.info("answer_duplicate", { card, answer });
+			return true;
+		}
+		log.warn("answer_conflict", { card, answer, value, settled: verdict.settled });
+		const [conversationId = "", threadId = ""] = card.split(":");
+		const text = `이미 ${answerLabel(verdict.settled)} 처리됨`;
+		const told = this.#port(conversationId).post({ conversationId, threadId }, { text });
+		void this.#send("answer_conflict_notice_failed", { card }, () => told);
+		return true;
+	}
+
+	/** Files an answer the card took; a ledger failure is logged and the answer stands. */
+	#recordAnswer(card: string, answer: string | undefined, value: string): void {
+		if (answer === undefined) return;
+		this.#try("card_answer_record_failed", { card }, () =>
+			this.#options.store.recordCardAnswer(card, answer, value, this.#clock.now()),
+		);
 	}
 
 	/**
@@ -1339,33 +1130,36 @@ export class ApprovalBroker {
 	 * the process) and rewrites their cards to say so, instead of leaving buttons that resolve to nothing.
 	 */
 	async expireStale(due = true): Promise<number> {
-		const { store, log } = this.#options;
-		const portFor = (channel: string) => this.#port(channel);
-		// A failed rewrite is retried on later sweeps (a transient outage must not leave a live-buttoned card).
-		await this.#failedExpiry.retry((ref, message) => editCardRef(portFor, log, ref, message), log);
-		const expired = store.expirePendingApprovals(this.#clock.now(), due);
+		const rewrite = (ref: CardRef, message: OutboundMessage) =>
+			this.#rewrite(ref, message, "approval_expire_card_failed");
+		// Awaited even with nothing to retry: an answer already being filed goes before the sweep.
+		await this.#retryExpiry(rewrite);
+		const expired = this.#options.store.expirePendingApprovals(this.#clock.now(), due);
 		for (const row of expired) {
 			// An older row has no kind: a choice card's summary is its own body, which always opens with its ❓/🔒 head.
 			const choice =
 				row.kind == null ? CHOICE_HEADS.some((head) => row.summary.startsWith(head)) : row.kind === "choice";
-			const reason = due
-				? choice
-					? "⌛ 시간 초과로 만료됨"
-					: FINAL_TEXT.timeout
-				: "⌛ 데몬 재시작으로 만료됨 — 다시 요청해 주세요";
+			const timeoutNote = choice ? "⌛ 시간 초과로 만료됨" : TIMEOUT_TEXT;
+			const note = due ? timeoutNote : "⌛ 데몬 재시작으로 만료됨 — 다시 요청해 주세요";
 			// An approval from a thread offers `다시 요청` on the card and on its mirror; a choice card never does.
-			const message = {
-				text: `${choice ? "❓ 질문" : "🔐 승인 요청"}\n${row.summary}\n${reason}`,
-				title: choice ? "❓ 질문" : "🔐 승인 요청",
-				body: row.summary,
-				buttons: !choice && row.originThreadRef !== null ? [retryButton(row.channel, row.messageTs)] : [],
-				buttonsNote: reason,
-			};
-			for (const ref of cardRefs(`${row.channel}:${row.messageTs}`, row.mirrorRef, row.originThreadRef, choice)) {
-				if (!(await editCardRef(portFor, log, ref, message))) this.#failedExpiry.add(ref, message);
+			const buttons = !choice && row.originThreadRef !== null ? [retryButton(row.channel, row.messageTs)] : [];
+			const message = ledgerCard(row.summary, note, buttons, choice ? "❓ 질문" : undefined);
+			for (const ref of cardRefs(`${row.channel}:${row.messageTs}`, row, choice)) {
+				if (!(await rewrite(ref, message))) this.#failedExpiry.add({ ref, message, attempts: 0 });
 			}
 		}
 		return expired.length;
+	}
+
+	async #retryExpiry(rewrite: (ref: CardRef, message: OutboundMessage) => Promise<boolean>): Promise<void> {
+		for (const failed of [...this.#failedExpiry]) {
+			const { conversationId: channel, messageId: ts } = failed.ref;
+			const done = await rewrite(failed.ref, failed.message);
+			if (!done) failed.attempts += 1;
+			if (!done && failed.attempts < MAX_EXPIRY_RETRIES) continue;
+			this.#failedExpiry.delete(failed);
+			if (!done) this.#options.log.warn("approval_expire_retry_dropped", { channel, ts, attempts: failed.attempts });
+		}
 	}
 
 	/**
@@ -1374,98 +1168,27 @@ export class ApprovalBroker {
 	 * the canonical and clicked cards are known.
 	 */
 	async redrawCards(approvalId: string, note: string, clicked?: string, keepRetry = false): Promise<void> {
-		const { store, log } = this.#options;
-		const portFor = (channel: string) => this.#port(channel);
-		const row = store.getApproval(approvalId);
-		const [retryChannel = "", retryTs = ""] = approvalId.split(":");
+		const row = this.#options.store.getApproval(approvalId);
+		const [channel = "", ts = ""] = approvalId.split(":");
 		const message = {
-			text: `🔐 승인 요청\n${row === undefined ? note : `${row.summary}\n${note}`}`,
-			...(row === undefined ? {} : { title: "🔐 승인 요청", body: row.summary, buttonsNote: note }),
-			buttons: keepRetry && row !== undefined ? [retryButton(retryChannel, retryTs)] : [],
+			text: `${APPROVAL_TITLE}\n${row === undefined ? note : `${row.summary}\n${note}`}`,
+			...(row === undefined ? {} : { title: APPROVAL_TITLE, body: row.summary, buttonsNote: note }),
+			buttons: keepRetry && row !== undefined ? [retryButton(channel, ts)] : [],
 		};
-		const refs = new Set(cardRefs(approvalId, row?.mirrorRef ?? null, row?.originThreadRef ?? null, false, clicked));
-		for (const ref of refs) await editCardRef(portFor, log, ref, message, "approval_redraw_failed");
+		for (const ref of cardRefs(approvalId, row, false, clicked))
+			await this.#rewrite(ref, message, "approval_redraw_failed");
 	}
 
-	/** A message of the approval conversation (card or asking thread) on its platform's port. */
-	#ref(conversationId: string, messageId: string): MessageRef {
-		return { platform: this.#port(conversationId).platform, conversationId, messageId };
-	}
-
-	/** The port of a conversation's platform; throws for a conversation no registered platform owns. */
-	#port(conversationId: string): ChannelPort {
-		return this.#options.channels.portFor(conversationId);
-	}
-
-	/** The owner who may click a card in `conversationId`: that platform's owner. */
-	#ownerOf(conversationId: string): string {
-		const platform = platformOfConversationId(conversationId);
-		return (platform === undefined ? undefined : this.#options.platformOwners?.[platform]) ?? this.#options.ownerUserId;
-	}
-
-	/** True when the click was handled: it settled a request, was taken by a choice card, or repeated/contradicted an answer. */
-	handleAction(action: { actionId: string; userId: string; answerId?: string | undefined }): boolean {
-		const { log } = this.#options;
-		const choice = parseChoiceActionId(action.actionId);
-		if (choice !== undefined) {
-			if (action.userId !== this.#ownerOf(choice.channel)) {
-				log.warn("choice_click_ignored", { user: action.userId, reason: "not_owner" });
-				return false;
-			}
-			const cardId = `${choice.channel}:${choice.ts}`;
-			const value = `choice:${choice.index}`;
-			if (answerSeen(this.#answers, choice, action.answerId, value)) return true;
-			const pending = this.#choices.get(cardId);
-			if (
-				pending === undefined ||
-				choice.index >= pending.buttons ||
-				!pending.push({ kind: "choice", index: choice.index })
-			) {
-				log.info("choice_click_ignored", { user: action.userId, reason: "not_open" });
-				return false;
-			}
-			recordAnswer(this.#answers, cardId, action.answerId, value);
-			log.info("choice_click", { user: action.userId, index: choice.index });
+	/** Edits one card a ledger row names; false (logged) when the platform refuses it or the channel has no port — a bad ref is a per-card failure, never an aborted sweep. */
+	async #rewrite(ref: CardRef, message: OutboundMessage, event: string): Promise<boolean> {
+		const { conversationId: channel, messageId: ts } = ref;
+		try {
+			const port = this.#port(channel);
+			await port.edit({ platform: port.platform, ...ref }, message);
 			return true;
-		}
-		const parsed = parseApprovalActionId(action.actionId);
-		// `다시 요청` belongs to the daemon (it feeds the asking thread), not to a pending request.
-		if (!parsed || parsed.decision === "retry") return false;
-		if (action.userId !== this.#ownerOf(parsed.channel)) {
-			log.warn("approval_click_ignored", { user: action.userId, reason: "not_owner" });
+		} catch (error) {
+			this.#options.log.warn(event, { channel, ts, error: String(error) });
 			return false;
 		}
-		const cardId = `${parsed.channel}:${parsed.ts}`;
-		const value = parsed.decision === "approve" ? "approved" : "denied";
-		if (answerSeen(this.#answers, parsed, action.answerId, value)) return true;
-		const pending = this.#pending.get(cardId);
-		if (pending === undefined || pending.isSettled()) {
-			const reason = pending === undefined ? "no_pending_request" : "already_decided";
-			log.info("approval_click_ignored", { user: action.userId, reason });
-			return false;
-		}
-		// Withdrawn at a restart cut. The ledger cannot be relied on for this: the row may be missing or still pending.
-		if (this.#cut.has(cardId)) {
-			log.info("approval_click_ignored", { user: action.userId, reason: "restart_cut" });
-			return false;
-		}
-		const outcome: ApprovalOutcome = parsed.decision === "approve" ? "approved" : "denied";
-		// The ledger row is the authority: a sweeper-expired or otherwise decided row must not grant anything.
-		if (pending.recorded) {
-			try {
-				if (!this.#options.store.decideApproval(`${parsed.channel}:${parsed.ts}`, outcome, this.#clock.now())) {
-					log.info("approval_click_ignored", { user: action.userId, reason: "ledger_not_pending" });
-					return false;
-				}
-			} catch (error) {
-				// Fail closed: an approval the ledger could not confirm grants nothing; a denial needs no confirmation.
-				log.warn("approval_click_ledger_failed", { user: action.userId, error: String(error) });
-				if (outcome === "approved") return false;
-			}
-		}
-		log.info("approval_click", { user: action.userId, action: parsed.decision });
-		const settled = pending.settle(outcome);
-		if (settled) recordAnswer(this.#answers, cardId, action.answerId, value);
-		return settled;
 	}
 }

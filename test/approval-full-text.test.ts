@@ -182,6 +182,17 @@ describe("approval card full text", () => {
 		expect(JSON.stringify(transport.calls)).not.toContain("xoxb-");
 	});
 
+	test("a secret where the cut itself falls (ahead of the omitted-count mark) shows no part of itself", async () => {
+		// A cut fragment of this shape is too short to be masked afterwards.
+		const [secret, tail] = [`ghp_${"A".repeat(36)}`, "t".repeat(40)];
+		const { card, fields, row } = await approve(`${"s".repeat(2480)} ${secret} ${tail}`, {
+			action: `${"x".repeat(380)} ${secret} ${tail}`,
+		});
+		expect(card?.description).toMatch(/자 생략\)$/);
+		expect(fields[0]?.value).toMatch(/자 생략\)$/);
+		expect(JSON.stringify([transport.calls, row])).not.toContain("ghp_");
+	});
+
 	test("sends the full text when Markdown conversion could push a field off the embed", async () => {
 		const starry = "*a* ".repeat(100);
 		const detail = { external: starry, action: starry, why: starry, impact: starry, rollback: "*z* ".repeat(100) };

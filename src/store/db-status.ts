@@ -34,3 +34,35 @@ export function countInboundFailuresSince(db: Database, since: number): Record<s
 		throw error;
 	}
 }
+
+/** What waits for the owner; an item is absent when the ledger predates its table or column. */
+export interface OwnerAttention {
+	/** Approval cards still `pending` before their expiry. */
+	approvals?: number;
+	/** Lanes in `not-done`. */
+	notDoneLanes?: number;
+	/** Closed lanes whose landing is the owner's to start or repair: a `pending` one already asked for is not. */
+	mergeLanes?: number;
+}
+
+/** Counts `OwnerAttention` at `now` (ms). `done-claimed` waits for the bot and `pr-open` for CI, so neither counts. */
+export function countOwnerAttention(db: Database, now: number): OwnerAttention {
+	const count = (sql: string, ...params: number[]): number | undefined => {
+		try {
+			return (db.query(sql).get(...params) as { n: number }).n;
+		} catch (error) {
+			if (error instanceof Error && /no such (?:table|column)/.test(error.message)) return undefined;
+			throw error;
+		}
+	};
+	const approvals = count("SELECT COUNT(*) AS n FROM approvals WHERE status = 'pending' AND expires_at > ?", now);
+	const notDoneLanes = count("SELECT COUNT(*) AS n FROM lanes WHERE status = 'not-done'");
+	const mergeLanes = count(
+		"SELECT COUNT(*) AS n FROM lanes WHERE status = 'closed' AND (json_extract(meta, '$.land.state') IN ('blocked', 'merged-not-pushed') OR (json_extract(meta, '$.land.state') = 'pending' AND json_extract(meta, '$.land.requestedBy') IS NULL))",
+	);
+	return {
+		...(approvals === undefined ? {} : { approvals }),
+		...(notDoneLanes === undefined ? {} : { notDoneLanes }),
+		...(mergeLanes === undefined ? {} : { mergeLanes }),
+	};
+}

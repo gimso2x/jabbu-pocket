@@ -9,7 +9,7 @@ import { statSync } from "node:fs";
 import type { JabbuConfig } from "../config";
 import type { Logger } from "../log";
 import { hasWorkLeft, type OmpState } from "../omp/driver";
-import { TAIL_HOLD_MAX_MS } from "../omp/rpc-unsettled-tail";
+import { TAIL_HOLD_MAX_MS } from "../omp/rpc-driver";
 import { type HostLoadReader, resolvedCeiling } from "../turn/host-resources";
 import { startCapacity } from "../turn/start-capacity";
 import { parseChatOrigin } from "./origin-key";

@@ -14,3 +14,8 @@ export function maskHomePath(text: string, home = process.env.HOME ?? homedir())
 	}
 	return text.replace(cachedPattern, "~");
 }
+
+/** The inverse of {@link maskHomePath} for a path read back from masked text, to open it: a leading `~/` is the home. */
+export function unmaskHomePath(path: string, home = process.env.HOME ?? homedir()): string {
+	return path.startsWith("~/") ? `${home.replace(/\/+$/, "")}${path.slice(1)}` : path;
+}

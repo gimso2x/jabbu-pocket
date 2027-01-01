@@ -8,8 +8,8 @@ import { LANE_ORIGIN_PREFIX } from "../core/origin-prefixes";
 import { gateText } from "../ops/gate-text";
 import { collectGates, type GatesOptions, gateOptionsFromConfig } from "../ops/gates";
 import { redact } from "../redact";
-import { type DeliverySql, type InboundSql, type LaneSql, toDelivery, toInbound, toLane } from "../store/db-rows";
-import type { LaneRow } from "../store/lane-rows";
+import { DELIVERIES, INBOUND } from "../store/db-rows";
+import { LANES, type LaneRow } from "../store/lane-rows";
 import { hasTable } from "../turn/gc-ledger";
 import type { BriefItem, BriefReport, BriefSection, BriefSectionId } from "./types";
 
@@ -61,7 +61,7 @@ export function collectBrief(options: BriefOptions): BriefReport {
 		const db = new Database(dbPath, { readonly: true, strict: true });
 		try {
 			db.run("PRAGMA busy_timeout = 5000");
-			const lanes = hasTable(db, "lanes") ? (db.query("SELECT * FROM lanes").all() as LaneSql[]).map(toLane) : [];
+			const lanes = hasTable(db, "lanes") ? LANES.on(db).list() : [];
 			addLanes(lanes, since, now, link, add);
 			if (hasTable(db, "approvals")) addApprovals(db, since, now, link, add);
 			addOpenWork(lanes, link, add);
@@ -187,9 +187,7 @@ function addOpenWork(lanes: LaneRow[], link: Link, add: Add): void {
 }
 
 function addAmbiguous(db: Database, link: Link, add: Add): void {
-	for (const row of (
-		db.query("SELECT * FROM deliveries WHERE state = 'failed_ambiguous' ORDER BY delivery_id").all() as DeliverySql[]
-	).map(toDelivery)) {
+	for (const row of DELIVERIES.on(db).list({ state: "failed_ambiguous" }, "ORDER BY delivery_id")) {
 		const lane = laneOf(row.originKey);
 		add("decisions", {
 			text: `전달 불명 #${row.deliveryId}(ack 또는 resend 필요)${row.lastError === null ? "" : ` — ${row.lastError}`}`,
@@ -200,9 +198,7 @@ function addAmbiguous(db: Database, link: Link, add: Add): void {
 }
 
 function addUncertain(db: Database, link: Link, add: Add): void {
-	for (const row of (
-		db.query("SELECT * FROM inbound WHERE state = 'uncertain' ORDER BY inbound_id").all() as InboundSql[]
-	).map(toInbound)) {
+	for (const row of INBOUND.on(db).list({ state: "uncertain" }, "ORDER BY inbound_id")) {
 		const lane = laneOf(row.originKey);
 		add("decisions", {
 			text: `불확실 입력 ${row.platformMessageId}(!queue retry 또는 폐기 필요)${row.uncertainReason === null ? "" : ` — ${row.uncertainReason}`}`,

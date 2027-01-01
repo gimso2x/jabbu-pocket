@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { saveInboundAttachment } from "../src/channel/attachments";
 import { classifyFailure } from "../src/core/failure-kind";
 import { createLogger, type Logger } from "../src/log";
@@ -109,6 +109,29 @@ describe("agy-images", () => {
 			.filter((line) => line.includes("event=agy.acp.image_skipped"))
 			.map((line) => /reason=(\w+)/.exec(line)?.[1]);
 		expect(reasons).toEqual(["outside", "outside", "missing", "too_large", "not_image"]);
+	});
+
+	test("a ledger-masked `~/…` note is read from the home; one outside the inbound root still gives none", async () => {
+		const home = makeHome();
+		const { log, lines } = captureLog();
+		const inbound = home.png(join(home.inbound, "m1"), "img_a.png");
+		const outside = home.png(join(home.media, "briefing"), "brief.png");
+		const previousHome = process.env.HOME;
+		process.env.HOME = dirname(home.media);
+		try {
+			const note = redact(inbound.note);
+			expect(note).toBe("[첨부: ~/media/inbound/m1/img_a.png (image/png)]");
+			const result = await promptImageBlocks(note, home.inbound, log, "o1");
+			expect(result.blocks).toHaveLength(1);
+			expect(result.skipped).toEqual([]);
+			expect((await promptImageBlocks(redact(outside.note), home.inbound, log, "o1")).blocks).toEqual([]);
+			expect(lines.filter((line) => line.includes("event=agy.acp.image_skipped")).join("\n")).toContain(
+				"reason=outside",
+			);
+		} finally {
+			if (previousHome === undefined) delete process.env.HOME;
+			else process.env.HOME = previousHome;
+		}
 	});
 
 	test("r66 fresh-owner-code F2: a note inside a tilde fence is not attached, one after the fence is", async () => {

@@ -4,7 +4,7 @@ import type { StandbyKeeper } from "../core/idle-keep";
 import type { DriverFactory } from "../core/mailbox";
 import type { MailboxClock } from "../core/types";
 import type { CrashPoint } from "../crash";
-import type { LandLane } from "../lanes/land";
+import type { GatedLand } from "../lanes/land-gate";
 import type { ClaimEvidence, VerifyResult } from "../lanes/verify";
 import type { Logger } from "../log";
 import type { AgyAccountsStatus } from "../omp/agy-account-pool";
@@ -62,7 +62,7 @@ export interface DaemonOptions {
 	 * Test seam for landing a closed work lane (one lander, serialized per repository);
 	 * default merges, pushes and cleans up with real git.
 	 */
-	landLane?: LandLane;
+	landLane?: GatedLand;
 	/** Test seam for the lanes' independent review (`taskAutoLand.review`); default runs the real `omp -p`. */
 	laneReviewRun?: ProcessRunner;
 	/** Test seam for whether a `jabbu-pocket lanes attach` process lives; default signal 0 on this machine. */

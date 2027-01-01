@@ -107,6 +107,31 @@ describe("classifyFailure", () => {
 		});
 	});
 
+	test.each([
+		["429 Too Many Requests retry-after: 120", "rate_limited"],
+		["429 rate limit retry-after-ms=120000", "rate_limited"],
+		['429 {"error":{"type":"rate_limit_error"},"retry-after":"120"}', "rate_limited"],
+		["429 retry-after: 3600", "rate_limited"],
+		["429 retry-after: 30 retry-after-ms=120000", "rate_limited"],
+		["429 retry-after: 3601", "quota"],
+		["429 retry-after: 0", "quota"],
+		["429 rate limit retry-after-ms=13724000", "quota"],
+		["429 retry-after-ms=13724000 retry-after=30", "quota"],
+		['429 {"resets_in_seconds":"750"}', "quota"],
+		["429 weekly limit reached retry-after: 120", "quota"],
+		["429 weekly_limit_reached retry-after: 120", "quota"],
+		["429 monthly-quota retry-after: 120", "quota"],
+		["429 usage_limit_reached retry-after: 120", "quota"],
+		["429 daily limit retry-after: 120", "quota"],
+		["429 daily_limit_exceeded retry-after: 120", "quota"],
+		['429 {"reason":"dailyLimitExceeded"} retry-after: 300', "quota"],
+		["429 tokens_per_day_exceeded retry-after: 300", "quota"],
+		["429 insufficient_quota retry-after: 120", "quota"],
+		["429 credit balance is too low retry-after: 120", "quota"],
+	] as const)("provider_limit: a numeric retry-after within an hour is a short window: %s", (reason, limitScope) => {
+		expect(classifyFailure(reason)).toMatchObject({ kind: "provider_limit", limitScope });
+	});
+
 	test("provider_limit: ISO reset timestamp formats HH:MM 이후", () => {
 		const res = classifyFailure("429 rate limit, resets at 2026-11-20T09:45:10Z");
 		expect(res).toEqual({ kind: "provider_limit", limitScope: "quota", resetAt: "2026-11-20T09:45:10Z" });
@@ -1199,5 +1224,20 @@ describe("classifyFailure: provider_refusal", () => {
 		["429 rate limit exceeded", "provider_limit"],
 	] as const)("keeps %s as %s", (msg, expected) => {
 		expect(classifyFailure(msg).kind).toBe(expected);
+	});
+});
+
+describe("failure-notice: cost_cap", () => {
+	test.each([
+		"cost_cap: Cost cap reached: this session spent $3.00 of its $2.00 cap.",
+		"cost_cap: 비용 상한 $1.00의 3배를 넘어 턴을 멈췄습니다(이번 턴 $3.20)",
+	])("guides the owner with cost cap and !new guidance instead of retry (%s)", (msg) => {
+		const ownerTail = ownerFailureTail(msg);
+		const toolFreeTail = toolFreeFailureTail(msg);
+		expect(ownerTail).toContain("비용 상한");
+		expect(ownerTail).toContain("!new");
+		expect(ownerTail).not.toBe("다시 보내 주세요");
+		expect(toolFreeTail).toContain("비용 상한");
+		expect(toolFreeTail).toContain("!new");
 	});
 });

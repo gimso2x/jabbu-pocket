@@ -235,18 +235,18 @@ const JWT_PATTERN = /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]
  */
 export const CREDENTIAL_FIELDS = [
 	{
-		names: "(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret)",
+		names: "(?:(?:access|refresh|id)_token|client[_-]?secret|api[_-]?key|password|passwd|secret(?:[_-]?key)?)",
 		floor: 8,
 		reference: false,
 	},
 	{
 		names:
-			"[a-z0-9][a-z0-9_]*[_-](?:token|cookie|client[_-]?secret|(?:api|access|private)[_-]?key|password|passwd|secret)",
+			"[a-z0-9][a-z0-9_]*[_-](?:token|cookie|client[_-]?secret|(?:api|access|private|secret)[_-]?key|password|passwd|secret)",
 		floor: 8,
 		reference: true,
 	},
 	{
-		names: "[A-Za-z][A-Za-z0-9]*(?:Token|Cookie|Password|Passwd|Secret|(?:Api|Access|Private)Key)",
+		names: "[A-Za-z][A-Za-z0-9]*(?:Token|Cookie|Password|Passwd|Secret|(?:Api|Access|Private|Secret)Key)",
 		floor: 8,
 		reference: true,
 		camel: true,
@@ -254,11 +254,23 @@ export const CREDENTIAL_FIELDS = [
 	{ names: "(?:[a-z0-9_]*_)?authorization", floor: 16, reference: false },
 ].map((field) => ({ camel: false, ...field, flags: "camel" in field ? "" : "i" }));
 const SHELL_VARIABLE = /\$(?:[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])|\{[A-Z_][A-Z0-9_]*\})/y;
-/** A longer `$(command)` counts as a value: the bound keeps masking linear in the text. */
+/** A longer `$(command)` counts as a value, and a value or statement is followed no further: masking stays linear. */
 const COMMAND_MAX_CHARS = 500;
-/** The rest of an unquoted value, and what may follow a reference there without being part of the value. */
-const BARE_REST = /[^"'&\s,}]*/y;
-const AFTER_REFERENCE = /[;|)\]]*(?:(?=["'&\s,}]|$)|(?=\\+[nrt"']))/y;
+/** What may follow a reference without being part of the value: the end of a word, of the string around it or of a field. */
+const VALUE_ENDS =
+	/[;|)\]}]*(?:(?=[\s&]|$|\\+[nrt])|,(?=\s|$)|`(?=[\s.,;:!?)\]}\u0080-\uffff]|$)|(?:\\*["'][;)\]}]*)?,\s*\\*["'][\w.-]+\\*["']\s*:|(?=\\*["'][;,)\]}|&]*(?:[\s<>]|$)))/y;
+/** Behind a quoted reference's closing quote also: a particle (`"$X"을`) or the next key (`"$X",page:`). */
+const CLOSED_VALUE_ENDS = /[;|)\]}]*(?:(?=[\u0080-\uffff])|,\s*[\w.-]+\s*:)/y;
+/** A quote with nothing glued behind it: the end of a string when one of its kind is open. */
+const ENDING_QUOTE = /\\*["'](?![\w$"'`-])/y;
+/** The rest of a word glued to a reference, its quoted parts included: masked with the reference. */
+const GLUED =
+	/(?:[^"'&\s,}]|[,}](?![\s"',}\]])|,(?=\\*["'][^,}\]:\s"'])|"(?![,}\]:\s])[^"\r\n]*"?|'(?![,}\]:\s])[^'\r\n]*'?)*/y;
+/** A quote here closes: what follows it does not start a value. A letter outside ASCII is a particle (`"…"을`). */
+const CLOSER_AHEAD = /(?=[\s;,.:)\]}|&+<>!?`"'\\\u0080-\uffff]|$)/y;
+/** The end of a credential name and its `=` or `:` right before a quote: that quote opens the name's value. */
+const NAME_BEFORE =
+	/(?:password|passwd|secret|token|cookie|authorization|(?:api|access|private|secret)[_-]?key)\\*["']?\s*[:=]\s*$/i;
 /** A scheme word in front of a credential: masked with it, not counted for the floor. */
 export const CREDENTIAL_SCHEME = /^(?:Basic|Bearer)\s+/i;
 const SCHEME_AT = new RegExp(CREDENTIAL_SCHEME.source.slice(1), "iy");
@@ -272,9 +284,10 @@ const FIELD_RULES = CREDENTIAL_FIELDS.map(({ names, floor, reference, camel, fla
 }));
 
 /**
- * Where the value opened by `opener` (a quote behind `depth` backslashes) ends: before its closing quote, or at the
- * end of the line when nothing closes it. Inside a string nested `depth` deep a quote of the value itself carries
- * `2 * depth + 1` backslashes more than whole escaped pairs; any other quote closes the value or a string around it.
+ * Where the value opened by `opener` (a quote behind `depth` backslashes) ends: before its closing quote, which may be
+ * up to `COMMAND_MAX_CHARS` on for a value of several lines, or at the end of the line when nothing closes it. Inside a
+ * string nested `depth` deep a quote of the value itself carries `2 * depth + 1` backslashes more than whole escaped
+ * pairs; any other quote closes the value or a string around it.
  * `wrapped`: a `'` value inside a `"` string. The outer string doubles the backslashes but leaves `'` bare, so there
  * any backslash before a `'` makes it part of the value.
  */
@@ -283,13 +296,15 @@ function quotedValueEnd(text: string, from: number, opener: string, wrapped: boo
 	const depth = opener.length - 1;
 	const period = 2 * (depth + 1);
 	let slashes = 0;
-	for (let i = from; i < text.length; i++) {
+	let lineEnd: number | undefined;
+	for (let i = from; i < text.length && (lineEnd === undefined || i < from + COMMAND_MAX_CHARS); i++) {
 		const ch = text[i];
-		if (ch === "\n" || ch === "\r") return i;
-		if (ch === quote && (wrapped ? slashes === 0 : slashes % period !== period - 1)) return i - (slashes % (depth + 1));
+		if (ch === "\n" || ch === "\r") lineEnd ??= i;
+		else if (ch === quote && (wrapped ? slashes === 0 : slashes % period !== period - 1))
+			return i - (slashes % (depth + 1));
 		slashes = ch === "\\" ? slashes + 1 : 0;
 	}
-	return text.length;
+	return lineEnd ?? text.length;
 }
 
 /** The strings open at a position of its line, read once from left to right (`readTo`, `skipTo` only move forward). */
@@ -336,11 +351,132 @@ class OpenQuotes {
 
 /** What follows a closing quote in a command or a call, and hardly ever starts a value: `" `, `"; `, `")`. */
 const AFTER_CLOSING_QUOTE = /[;,)\]}|&]*(?:\s|$)/y;
+const CONCATENATION = /\+(?=["'\w(])/y;
 
 const matchEnd = (pattern: RegExp, text: string, from: number): number | undefined => {
 	pattern.lastIndex = from;
 	return pattern.test(text) ? pattern.lastIndex : undefined;
 };
+
+const closes = (text: string, at: number): boolean => matchEnd(CLOSER_AHEAD, text, at) !== undefined;
+
+const followsName = (text: string, at: number): boolean => {
+	let last = at - 1;
+	while (text[last] === " " || text[last] === "\t" || text[last] === "\n") last--;
+	return (text[last] === "=" || text[last] === ":") && NAME_BEFORE.test(text.slice(Math.max(0, last - 40), at));
+};
+
+/** `quotedValueEnd`, past a quote that opens the next credential's value: both values are then under one mask. */
+function credentialValueEnd(text: string, from: number, opener: string, wrapped: boolean): number {
+	let end = quotedValueEnd(text, from, opener, wrapped);
+	let lineEnd = from;
+	while (text.startsWith(opener, end) && followsName(text, end)) {
+		// A quote behind a name on a later line opens that field: this value is unclosed and ends with its line.
+		while (lineEnd < end && text[lineEnd] !== "\n" && text[lineEnd] !== "\r") lineEnd++;
+		if (lineEnd < end) return lineEnd;
+		const after = end + opener.length;
+		const next = quotedValueEnd(text, after, opener, wrapped);
+		if (closes(text, after) && !(text.startsWith(opener, next) && closes(text, next + opener.length))) break;
+		end = next;
+	}
+	return end;
+}
+
+/** A quote later on this line, in closing position: what starts at `from` is a quoted value whatever stands before it. */
+function closedOnLine(text: string, from: number, opener: string, wrapped: boolean): boolean {
+	const end = quotedValueEnd(text, from, opener, wrapped);
+	if (!text.startsWith(opener, end) || !closes(text, end + opener.length) || followsName(text, end)) return false;
+	return !/[\r\n]/.test(text.slice(from, end));
+}
+
+/** `const name = …`: what stands before a declared name. */
+const DECLARATION = /(?:^|[^\w$.-])(?:const|let|var)[ \t]+$/;
+/** An expression of names only (`process.env.X`, `config.apiKey`, `crypto.randomUUID()`) to the end of its statement. */
+const NAMED_EXPRESSION = /((?:[A-Za-z_$][\w$]*\.)*[A-Za-z_$][\w$]*)(\(\))?[ \t]*(?:([;,])(?=\s|$)|(?=[\r\n]|$))/y;
+const ENV_READ = /^(?:process|Bun|import\.meta)\.env\.\w+$/;
+/** A call or a dotted name behind a property is code, not prose. */
+const CODE_START = /[A-Za-z_$][\w$]*(?:\(|\.[A-Za-z_$])/y;
+/** What in an expression can hold a value of its own: a string, an argument or a second operand. */
+const CARRIES_VALUE = /["'`+]|\(\s*[^\s)]|\?\?|\|\|/;
+const REST_OF_LINE = /[^\r\n]*/y;
+/**
+ * A credential field's name and `separator` where a value would be, behind a bracket, a diff mark or a `path:12:`.
+ * One pattern per rule: a camel name stays case-sensitive. Gives where the first of them ends.
+ */
+const fieldAhead = (
+	separator: (floor: number) => string,
+	fields = CREDENTIAL_FIELDS,
+): ((text: string, at: number) => number | undefined) => {
+	const patterns = fields.map(({ names, floor, flags }) => {
+		const lead = `(?:[{[(]\\s*){0,8}(?:\\\\*["'])?[^"'&\\s,}]{0,100}?`;
+		return new RegExp(`${lead}\\b(?:${names})${separator(floor)}`, `y${flags}`);
+	});
+	return (text, at) => {
+		let first: number | undefined;
+		for (const pattern of patterns) {
+			const end = matchEnd(pattern, text, at);
+			if (end !== undefined && (first === undefined || end < first)) first = end;
+		}
+		return first;
+	};
+};
+/** `password: "…"`, `dev_password: denied`: a name whose own value follows. */
+const fieldWithValue = fieldAhead(() => `(?:\\\\*["'])?\\s*(?:[:=](?=\\\\*["'])|:(?=\\s+\\\\*["']?[^\\s"'&,}\\\\]))`);
+/** A key on a line below, when its own rule masks its value: any with a quoted one, or a name that masks bare ones. */
+const bareKeyAhead = fieldAhead(
+	// (an already masked value counts, so that a second pass leaves the key as it is)
+	(floor) => `\\s*[:=]\\s*(?:\\$|\\[REDACTED\\]|(?:(?:Basic|Bearer)\\s+)?[^"'&\\s,}]{${floor}})`,
+	CREDENTIAL_FIELDS.filter((field) => !field.camel),
+);
+const quotingKeyAhead = fieldAhead(() => `(?:\\\\*["'])?\\s*[:=]\\s*\\\\*["']`);
+/** `"db_password":` behind the quote that the value would open. */
+const quotedKeyAhead = fieldAhead(() => `\\\\*["']\\s*:`);
+const QUOTE = /\\*["']/y;
+const VALUE_OF_KEY = /\\*["']\s*[:=]\s*/y;
+const BLANKS = /[ \t]*/y;
+const bareName = (name = ""): string => name.toLowerCase().replace(/[_-]/g, "");
+
+/** Where the statement at `from` ends (`;` or `,` before a space, or the line); past the bound, at the line's end. */
+function statementEnd(text: string, from: number): number {
+	let depth = 0;
+	let quote = "";
+	let i = from;
+	for (; i < text.length && text[i] !== "\n" && text[i] !== "\r"; i++) {
+		if (i - from >= COMMAND_MAX_CHARS) return matchEnd(REST_OF_LINE, text, i) ?? i;
+		const ch = text.charAt(i);
+		if (quote !== "") {
+			if (ch === "\\") i++;
+			else if (ch === quote) quote = "";
+		} else if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+		else if (ch === "(" || ch === "[" || ch === "{") depth++;
+		else if (ch === ")" || ch === "]" || ch === "}") depth--;
+		else if (depth <= 0 && (ch === ";" || ch === ",") && /^\s?$/.test(text.charAt(i + 1))) break;
+	}
+	return i;
+}
+
+/**
+ * The unquoted value of `const name = …` or of a line's own `name: …` property is source code. `true`: an expression
+ * that holds no value, shown as it is. A number: where a statement carrying more ends, masked whole. Else undefined.
+ */
+function codeValue(text: string, head: RegExpExecArray, from: number): true | number | undefined {
+	const declared = head[0].includes("=") && DECLARATION.test(text.slice(Math.max(0, head.index - 16), head.index));
+	let before = head.index - 1;
+	while (text[before] === " " || text[before] === "\t") before--;
+	const property = !declared && head[0].includes(":") && (before < 0 || text[before] === "\n");
+	if (!declared && !property) return undefined;
+	NAMED_EXPRESSION.lastIndex = from;
+	const [, path, call, terminator] = NAMED_EXPRESSION.exec(text) ?? [];
+	if (path !== undefined && (declared || terminator !== ";")) {
+		const repeatsName =
+			path.includes(".") && bareName(path.slice(path.lastIndexOf(".") + 1)) === bareName(/^[\w-]+/.exec(head[0])?.[0]);
+		if (call === undefined ? ENV_READ.test(path) || repeatsName : declared) return true;
+	}
+	if (!declared && matchEnd(CODE_START, text, from) === undefined) return undefined;
+	const end = statementEnd(text, from);
+	if (end - from < COMMAND_MAX_CHARS && !CARRIES_VALUE.test(text.slice(from, end))) return undefined;
+	return text[end] === ";" ? end + 1 : end;
+}
 
 /** Where a shell reference at `from` ends (`$NAME`, `${NAME}`, a one-line `$(command)`); it holds no secret itself. */
 function shellReferenceEnd(text: string, from: number): number | undefined {
@@ -371,25 +507,70 @@ function maskCredentialFields(
 		const from = head.lastIndex;
 		const [, nameQuote, opener] = match;
 		quotes.readTo(match.index);
-		// `"Enter password: " && …`: the quote closes the string the name is in, so it opens no value.
-		const opensValue =
-			opener !== undefined &&
-			(nameQuote !== undefined || (!quotes.has(opener) && matchEnd(AFTER_CLOSING_QUOTE, text, from) === undefined));
+		const closesString = (at: number): boolean => {
+			const quoteEnd = matchEnd(ENDING_QUOTE, text, at);
+			return quoteEnd !== undefined && quotes.has(text.slice(at, quoteEnd));
+		};
+		// `rg 'password="' src`: the string around the name ends right behind the quote, which opens nothing.
+		const emptied = opener !== undefined && nameQuote === undefined && text[from] !== opener.at(-1);
+		if (emptied && closesString(from) && matchEnd(AFTER_CLOSING_QUOTE, text, from + 1) !== undefined) continue;
+		// A field on the line below is a key, not this name's value: the search goes on to it.
+		if (/[\r\n]/.test(match[0])) {
+			const key =
+				opener === undefined ? (bareKeyAhead(text, from) ?? quotingKeyAhead(text, from)) : quotedKeyAhead(text, from);
+			if (key !== undefined) continue;
+		}
+		const inner = opener === undefined ? fieldWithValue(text, from) : undefined;
+		const wrapped = opener === "'" && quotes.inDouble;
+		let opensValue = opener !== undefined && nameQuote !== undefined;
+		if (opener !== undefined && !opensValue) {
+			// `"Enter password: " && …`: the quote closes the string the name is in, so it opens no value. With only
+			// one of the two signs (an open string, a closer right behind), a later closing quote decides.
+			const fresh = !quotes.has(opener);
+			// `url+"?token="+x`: behind an open string a `+` joins it to the next operand.
+			const starts =
+				matchEnd(AFTER_CLOSING_QUOTE, text, from) === undefined &&
+				(fresh || matchEnd(CONCATENATION, text, from) === undefined);
+			opensValue = (fresh && starts) || ((fresh || starts) && closedOnLine(text, from, opener, wrapped));
+		}
 		if (camel && !opensValue && nameQuote === undefined) continue;
-		const referenceEnd = reference ? shellReferenceEnd(text, from) : undefined;
+		const referenceEnd = shellReferenceEnd(text, from);
 		let end = from;
-		if (opensValue) {
-			if (referenceEnd !== undefined && text.startsWith(opener, referenceEnd)) continue;
+		if (opensValue && opener !== undefined) {
 			const value = matchEnd(SCHEME_AT, text, from) ?? from;
-			end = quotedValueEnd(text, referenceEnd ?? value, opener, opener === "'" && quotes.inDouble);
+			if (referenceEnd !== undefined && text.startsWith(opener, referenceEnd)) {
+				const closed = referenceEnd + opener.length;
+				const whole =
+					matchEnd(VALUE_ENDS, text, closed) !== undefined ||
+					matchEnd(CLOSED_VALUE_ENDS, text, closed) !== undefined ||
+					closesString(closed);
+				if (whole && reference) continue;
+				end = whole ? referenceEnd : (matchEnd(GLUED, text, closed) ?? closed);
+			} else end = credentialValueEnd(text, (reference ? referenceEnd : undefined) ?? value, opener, wrapped);
 			if (end - value < floor) continue;
-		} else if (referenceEnd !== undefined) {
-			if (matchEnd(AFTER_REFERENCE, text, referenceEnd) !== undefined) continue;
-			end = matchEnd(BARE_REST, text, referenceEnd) ?? referenceEnd;
+		} else if (inner !== undefined) {
+			// `password=dev_password: denied`: the word may be the value or name the one behind it, so both are masked.
+			// A quote there that ends the string around them leaves the word alone.
+			const behind = matchEnd(BLANKS, text, inner) ?? inner;
+			const quoted = matchEnd(QUOTE, text, behind);
+			if (quoted !== undefined && !closesString(behind)) {
+				end = quotedValueEnd(text, quoted, text.slice(behind, quoted), false);
+				// `apiToken="password": …`: the quoted word is a key itself.
+				const value = matchEnd(VALUE_OF_KEY, text, end);
+				if (value !== undefined) end = matchEnd(bare, text, value) ?? end;
+			} else end = matchEnd(bare, text, quoted === undefined ? behind : from) ?? matchEnd(bare, text, from) ?? from;
 			if (end - from < floor) continue;
 		} else {
-			end = matchEnd(bare, text, from) ?? from;
-			if (end === from) continue;
+			const isCode = opener === undefined && nameQuote === undefined && !(reference && referenceEnd !== undefined);
+			const code = isCode ? codeValue(text, match, from) : undefined;
+			if (code === true) continue;
+			if (code !== undefined) end = code;
+			else if (referenceEnd === undefined) end = matchEnd(bare, text, from) ?? from;
+			else if (matchEnd(VALUE_ENDS, text, referenceEnd) === undefined && !closesString(referenceEnd))
+				end = matchEnd(GLUED, text, referenceEnd) ?? referenceEnd;
+			else if (reference) continue;
+			else end = matchEnd(bare, text, from) ?? from;
+			if (end === from || ((code !== undefined || referenceEnd !== undefined) && end - from < floor)) continue;
 		}
 		masked += text.slice(copiedTo, from) + REDACTED;
 		copiedTo = end;

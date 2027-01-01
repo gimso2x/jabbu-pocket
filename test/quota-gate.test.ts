@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { quotaCommand } from "../src/cli/quota";
@@ -962,6 +962,50 @@ describe("quota-gate", () => {
 
 			currentConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 5, mode: "hold" } };
 			expect(daemonQuota.refusalFor("anthropic/claude-opus-5-5")).toContain("프로바이더 쿼터 보류(anthropic:");
+		});
+
+		/** `quota status` at `now`, as printed. */
+		function quotaStatusAt(now: number): string {
+			const printed: string[] = [];
+			const write = spyOn(process.stdout, "write").mockImplementation((chunk) => {
+				printed.push(String(chunk));
+				return true;
+			});
+			try {
+				quotaCommand(["status"], home.dir, () => now);
+			} finally {
+				write.mockRestore();
+			}
+			return printed.join("");
+		}
+
+		const HOUR = 3_600_000;
+		test.each([
+			["61 minutes old", BASE_NOW - 61 * 60_000, 61],
+			["61 minutes 59 seconds old: whole minutes only", BASE_NOW - 61 * 60_000 - 59_000, 61],
+			["exactly 60 minutes old", BASE_NOW - HOUR, undefined],
+			["from the future (the clock went back)", BASE_NOW + 2 * HOUR, undefined],
+			["never read", null, undefined],
+		])("limits %s: the refusal and quota status say so only past an hour", (_name, updatedAt, stale) => {
+			const snapshot = { updatedAt, held: savedHolds(BASE_NOW, false) };
+			writeFileSync(quotaGatePath(home.dir), JSON.stringify(snapshot), { mode: 0o600 });
+			const config: JabbuConfig = { ...home.config, quotaGate: { holdPct: 95, pollMinutes: 60 } };
+			const refusal = daemonQuotaOf(
+				() => config,
+				() => BASE_NOW,
+			).refusalFor("anthropic/claude-opus-5-5");
+			const plain = formatHoldRefusal(snapshot.held[0] as ProviderHold, config.timezone);
+			expect(refusal).toBe(stale === undefined ? plain : `${plain} · ⚠️ 한도 정보 ${stale}분 전 것`);
+
+			const updated = updatedAt === null ? "never" : new Date(updatedAt).toISOString();
+			const head = `quota_status held=1 runtime_held=0 lifts=0 updated=${updated}`;
+			expect(quotaStatusAt(BASE_NOW).split("\n")[0]).toBe(stale === undefined ? head : `${head} stale_min=${stale}`);
+		});
+
+		test("a warn-mode home whose polls fail shows the age of its limits after the error", () => {
+			const snapshot = { updatedAt: BASE_NOW - 61 * 60_000, mode: "warn", lastError: "omp usage failed", held: [] };
+			writeFileSync(quotaGatePath(home.dir), JSON.stringify(snapshot), { mode: 0o600 });
+			expect(quotaStatusAt(BASE_NOW)).toEndWith(' mode=warn last_error="omp usage failed" stale_min=61\n');
 		});
 	});
 });

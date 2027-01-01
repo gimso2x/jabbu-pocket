@@ -3,7 +3,7 @@ import { cutCodePointSafe } from "../channel/text";
 import { redact } from "../redact";
 import type { LaneRow } from "../store/lane-rows";
 import { formatTypicalRange, type TypicalDuration } from "../store/turn-duration";
-import { overlapLine, PR_MERGE_STEPS, prOpenLines, topLine } from "./card-parts";
+import { overlapLine, prMergeSteps, prOpenLines, stopsAtCi, topLine } from "./card-parts";
 import { chatText, codeText, quotedText, unmention } from "./chat-text";
 import { AUTO_MERGE_HELD, AUTO_MERGE_OFF, REVIEW_BLOCK } from "./land";
 import { type LaneCard, PR_MERGE_LABEL } from "./notify";
@@ -12,6 +12,7 @@ import { shownHits } from "./protected-paths";
 import { formatConfidence } from "./review";
 import { uncertainLine } from "./send-fence";
 import { CHECK_TIMEOUT_MS } from "./signals";
+import { expectsCheck } from "./start-args";
 import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 import { workerLine } from "./worker-tier";
 
@@ -158,7 +159,7 @@ function buttonNote(lane: LaneRow): string {
 		return '폐기 = worktree·브랜치 삭제 · 남은 일은 `!reopen <지시>` · 그대로 머지는 "머지해"';
 	}
 	if (lane.meta.land?.mode === "pr")
-		return `${PR_MERGE_LABEL} = ${PR_MERGE_STEPS} → worktree 정리 · 폐기 = worktree·브랜치 삭제 · 재시작은 포함 안 됨`;
+		return `${PR_MERGE_LABEL} = ${prMergeSteps(lane.meta)} · 폐기 = worktree·브랜치 삭제 · 재시작은 포함 안 됨`;
 	return `머지 = ff 머지 → push origin/${lane.meta.baseBranch ?? "?"} → worktree 정리 · 폐기 = worktree·브랜치 삭제 · 재시작은 포함 안 됨`;
 }
 
@@ -175,8 +176,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const { meta } = lane;
 	const laneTitle = unmention(lane.title);
 	const base = meta.baseBranch ?? "?";
-	const steps =
-		meta.land?.mode === "pr" ? `${PR_MERGE_STEPS} → worktree 정리` : `ff 머지 → push origin/${base} → worktree 정리`;
+	const steps = meta.land?.mode === "pr" ? prMergeSteps(meta) : `ff 머지 → push origin/${base} → worktree 정리`;
 	const sha = (meta.sha ?? "").slice(0, 12);
 	const acceptance = meta.acceptance ?? [];
 	const checks = meta.checks !== undefined && meta.checks.head === meta.sha ? meta.checks.results : [];
@@ -212,7 +212,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	const summary = [...claimed, ...(worker === undefined ? [] : [chatText(worker)]), ...costLine, ...proofLine];
 	const checkLine =
 		checks.length === 0
-			? ["재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다."]
+			? [`${expectsCheck(meta.risk) ? "⚠️ " : ""}재실행 검사 없음 — 봇이 직접 확인한 수락기준이 없습니다.`]
 			: [`✅ check ${passed}/${checks.length} 통과${pending} — 봇이 레인 worktree에서 직접 다시 실행했습니다.`];
 	// What the claim commit changed (`computeLaneChanges`): only the record of this very commit is shown.
 	const changes = meta.changes !== undefined && meta.changes.sha === meta.sha ? meta.changes : undefined;
@@ -356,6 +356,8 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 
 	// The receipt of the independent review (`taskAutoLand.review`) for this claim commit, if there is one.
 	const review = meta.review !== undefined && meta.review.sha === meta.sha ? meta.review : undefined;
+	const reviewModelLine =
+		review?.modelWarning === undefined ? [] : [`⚠️ 리뷰 모델 주의: ${chatText(review.modelWarning)}`];
 	if (view.kind === "ask") {
 		const skipped =
 			view.skipped === undefined || view.skipped.length === 0
@@ -371,7 +373,16 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 							.map((line) => `> ${line}`),
 					]
 				: [];
-		const common = [...summary, ...skipped, ...findings, ...integrity, ...checkLine, ...changeLines, ...scopeLines];
+		const common = [
+			...summary,
+			...skipped,
+			...findings,
+			...reviewModelLine,
+			...integrity,
+			...checkLine,
+			...changeLines,
+			...scopeLines,
+		];
 		// Blocking leftovers: no merge button; the owner's "머지해" stays (an explicit decision in words).
 		if (blockingItems.length > 0) {
 			return card(
@@ -398,12 +409,13 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	}
 	if (view.kind === "auto") {
 		return card(`🚚 자동 머지 · ${laneTitle}`, [
-			`레인 완료 · 재실행 검사 ${passed}/${checks.length} 통과 — ${meta.land?.mode === "pr" ? "사람 승인 없이" : "개인 저장소라"} 바로 머지합니다(${steps}).`,
+			`레인 완료 · 재실행 검사 ${passed}/${checks.length} 통과 — ${meta.land?.mode === "pr" ? "사람 승인 없이" : "개인 저장소라"} ${stopsAtCi(meta) ? "바로 PR을 엽니다" : "바로 머지합니다"}(${steps}).`,
 			...(review?.verdict === "CLEAR"
 				? [
 						`🔎 독립 리뷰 CLEAR${review.confidence === undefined ? "" : ` ${formatConfidence(review.confidence)}`} · ${review.model}`,
 					]
 				: []),
+			...reviewModelLine,
 			...summary,
 		]);
 	}

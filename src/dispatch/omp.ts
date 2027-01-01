@@ -32,6 +32,8 @@ export interface OmpPrintOptions {
 	run?: ProcessRunner;
 	/** `--model <model>` (absent: omp's own default). */
 	model?: string;
+	/** `--thinking <level>` (absent: omp's own default). */
+	thinking?: string;
 	/** `--tools <list>`, e.g. `read,grep,glob` for a read-only run (absent: omp's own default). */
 	tools?: string;
 	/** Aborting it kills the run's process tree (the runner's `signal`). */
@@ -74,6 +76,7 @@ export function ompPrintArgs(
 		| "systemPrompt"
 		| "systemPromptAppendix"
 		| "model"
+		| "thinking"
 		| "tools"
 	>,
 ): string[] {
@@ -88,6 +91,7 @@ export function ompPrintArgs(
 		"--append-system-prompt",
 		options.systemPromptAppendix,
 		...(options.model === undefined ? [] : ["--model", options.model]),
+		...(options.thinking === undefined ? [] : ["--thinking", options.thinking]),
 		...(options.tools === undefined ? [] : options.tools === "" ? ["--no-tools"] : ["--tools", options.tools]),
 	];
 }
