@@ -281,6 +281,54 @@ describe("`멈춰` against an owner's direct merge", () => {
 		});
 	}
 
+	test("held before the landing run starts: no start is logged and no wiki note is drafted", async () => {
+		const counted = countingLand();
+		const drafted: string[] = [];
+		const { h, lane } = await closedLane({
+			land: counted.land,
+			wikiNotes: {
+				laneDraft: async (row) => void drafted.push(row.name),
+				laneDropDraft: () => undefined,
+				laneLanded: async () => undefined,
+			},
+		});
+		// The run begins only after the card turned to `머지 중`: `멈춰` takes the request back before that.
+		const landing = h.manager.requestLand(lane.name, "owner");
+		expect(await h.manager.pause(lane.name, "owner-message")).toMatchObject({ handled: true, text: HELD_TEXT });
+		expect((await landing).text).toContain("보류했습니다");
+		await h.settle();
+		expect(h.logs.filter((line) => line.includes("lane_land_started"))).toHaveLength(0);
+		expect(drafted).toEqual([]);
+		expect(counted.calls).toHaveLength(0);
+		expect(shownNow(h.transport, landOfLane(h, lane.name).cardTs ?? "").components).toContain(mergeId(lane));
+	});
+
+	test("held while a first landing error is on its way: the owner is not told it is tried again", async () => {
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		let runs = 0;
+		const { h, lane } = await closedLane({
+			land: async () => {
+				runs += 1;
+				entered.resolve();
+				await gate.promise;
+				throw new Error("git is gone");
+			},
+		});
+		const landing = h.manager.requestLand(lane.name, "owner");
+		await within(entered.promise, 10_000, "the landing");
+		expect((await h.manager.pause(lane.name, "owner-message")).handled).toBe(true);
+		gate.resolve();
+		const { text } = await landing;
+		await h.settle();
+		expect(text).toContain("보류했습니다");
+		expect(text).not.toContain("다시 시도");
+		expect(shownNow(h.transport, landOfLane(h, lane.name).cardTs ?? "").components).toContain(mergeId(lane));
+		await tick(h);
+		expect(runs).toBe(1);
+		expect(landOfLane(h, lane.name).errors).toBeUndefined();
+	});
+
 	test("held while the wiki draft is collected: no git runs and the draft is dropped", async () => {
 		const counted = countingLand();
 		const dropped: string[] = [];
@@ -350,6 +398,71 @@ describe("`멈춰` against an owner's direct merge", () => {
 		await h.manager.requestPublish(lane.name);
 		await h.settle();
 		expect(answers[0]).toEqual({ handled: false, text: "머지가 이미 진행 중이라 보류하지 못했습니다." });
+	});
+
+	test("a publish whose end fails late leaves the lock of the publish after it alone", async () => {
+		const { repo } = repoWithOrigin();
+		const gate = Promise.withResolvers<void>();
+		const failedTwice = Promise.withResolvers<void>();
+		let asked = 0;
+		const h = harness({
+			prTools: {
+				git: defaultPrTools.git,
+				gh: async () => {
+					asked += 1;
+					if (asked > 1) await gate.promise;
+					return { code: 1, stdout: "", stderr: "gh is down" };
+				},
+			},
+			requestApproval: async () => "approved",
+		});
+		const lane = await h.manager.start({
+			title: "외부 PR",
+			cwd: repo,
+			channel: CHANNEL,
+			acceptance: [CHECK_A],
+			risk: "L2",
+			externalPr: { repo: "up/proj", pushRemote: "origin" },
+		});
+		await h.settle();
+		writeFileSync(join(lane.cwd, "a.txt"), "a\n");
+		writeFileSync(join(lane.cwd, "pr-body.md"), "본문\n");
+		gitOf(lane.cwd, "add", "--", "a.txt", "pr-body.md");
+		gitOf(lane.cwd, "commit", "-q", "-m", "add the work and its body");
+		await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "done" });
+		await h.settle();
+		// The first publish failed and let go; the second begins while the first still draws its card, and then the
+		// first one's last row write throws: it records its failure again.
+		let second: Promise<{ handled: boolean }> | undefined;
+		let broken = false;
+		let failures = 0;
+		const edit = h.transport.editMessage.bind(h.transport);
+		h.transport.editMessage = async (args) => {
+			if (second === undefined && args.content?.includes("PR 게시 실패")) {
+				second = h.manager.requestPublish(lane.name);
+				await second;
+				broken = true;
+			}
+			return edit(args);
+		};
+		const patchLane = h.store.patchLane.bind(h.store);
+		h.store.patchLane = (name, entry, patch) => {
+			if (broken && entry === undefined) {
+				broken = false;
+				throw new Error("database is locked");
+			}
+			const row = patchLane(name, entry, patch);
+			if (entry?.event === "pr_failed") failures += 1;
+			if (failures === 2) failedTwice.resolve();
+			return row;
+		};
+		expect(await h.manager.requestPublish(lane.name)).toMatchObject({ handled: true });
+		await within(failedTwice.promise, 10_000, "the second failure of the first publish");
+		expect(await second).toMatchObject({ handled: true });
+		expect(await h.manager.requestPublish(lane.name)).toMatchObject({ handled: false });
+		expect(asked).toBe(2);
+		gate.resolve();
+		await h.settle();
 	});
 
 	test("after it ended: nothing is held", async () => {

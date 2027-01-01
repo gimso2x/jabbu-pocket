@@ -1455,7 +1455,7 @@ describe("lane-owner-accept", () => {
 			const accepting = h.manager.acceptByOwner(lane.name);
 			await entered.promise;
 
-			// Concurrent acceptByOwner sees #landing lock and refuses immediately.
+			// Concurrent acceptByOwner sees the `landing` lock and refuses immediately.
 			const overlap = await h.manager.acceptByOwner(lane.name);
 			expect(overlap.handled).toBe(false);
 
