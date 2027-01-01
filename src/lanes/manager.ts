@@ -65,7 +65,7 @@ import {
 	PR_CUT_BY_RESTART,
 	PR_CUT_BY_STOP,
 } from "./manager-constants";
-import { failLaneLaunch } from "./manager-fail-launch";
+import { failLaunch } from "./manager-fail-launch";
 import { dropReviewFiles, reviewClosed } from "./manager-gate";
 import {
 	archiveLaneProgress,
@@ -564,9 +564,9 @@ export class LaneManager {
 		return launchRefusal(this.#core, originKey, driver);
 	}
 
-	/** A refused launch closes the lane as failed; the body lives in `manager-fail-launch.ts` (line ratchet). */
+	/** A refused launch closes the lane as failed; the body lives in `manager-fail-launch.ts`. */
 	async failLaunch(originKey: string, reason: string): Promise<void> {
-		return failLaneLaunch(this.#core, originKey, reason);
+		return failLaunch(this.#core, originKey, reason);
 	}
 
 	/** Milestone report from the lane (`jabbu_lane_progress`): recorded and shown at once (`manager-owner.ts`). */
@@ -853,7 +853,7 @@ export class LaneManager {
 					// Up to 30 minutes: in the background, so the tick that announces never waits for it.
 					this.#core.take("reviewing", { name });
 					if (reviewStale !== undefined) log.info("receipt_stale", { lane: name, kind: "review", reason: reviewStale });
-					this.#core.spawn(name, () =>
+					this.#core.spawn(name, async () =>
 						reviewClosed(this.#core, name, review, (closed) => this.#announce(closed), reviewStale),
 					);
 					return;

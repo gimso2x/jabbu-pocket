@@ -13,7 +13,7 @@ import { closedDrawn } from "./sync";
  * reason in the thread, its worktree and branch removed. The registry has no direct working → closed edge, so the
  * row goes through `done-claimed` with the failure on both history entries; no claim, review or landing follows.
  */
-export async function failLaneLaunch(core: LaneCore, originKey: string, reason: string): Promise<void> {
+async function failLaneLaunch(core: LaneCore, originKey: string, reason: string): Promise<void> {
 	const { deps } = core;
 	const { store, log } = deps;
 	const lane = store.getLaneByOrigin(originKey);
@@ -42,4 +42,9 @@ export async function failLaneLaunch(core: LaneCore, originKey: string, reason: 
 		const platform = deps.channels.portFor(parsed.channel).platform;
 		await archiveThreadOf(deps, { platform, conversationId: parsed.channel, messageId: parsed.threadTs }, lane.name);
 	}
+}
+
+/** The step the manager calls: a refused launch closes the lane as failed. */
+export async function failLaunch(core: LaneCore, originKey: string, reason: string): Promise<void> {
+	return failLaneLaunch(core, originKey, reason);
 }
