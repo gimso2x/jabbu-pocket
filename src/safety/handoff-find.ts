@@ -161,11 +161,12 @@ function unwrapAction(action: readonly FindToken[]): FindToken[] {
 					i += 1;
 					break;
 				}
-				if (ENV_ASSIGNMENT.test(word)) {
+				// A lone `-` is env's short form of `-i`, not the command.
+				if (word === "-" || ENV_ASSIGNMENT.test(word)) {
 					i += 1;
 					continue;
 				}
-				if (!word.startsWith("-") || word === "-") break;
+				if (!word.startsWith("-")) break;
 				if (word === "-S" || word === "--split-string") {
 					splitArg = queue[i + 1]?.word;
 					i += 2;

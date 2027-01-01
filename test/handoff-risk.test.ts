@@ -1488,6 +1488,7 @@ describe("safety-regressions", () => {
 			"find / -exec timeout 5 rm -rf {} +",
 			"find / -exec env 'MSG=a b' rm -rf {} +",
 			"find / -exec env -S 'rm -rf' {} \\;",
+			"find / -exec env - rm -rf {} \\;",
 			"find / -exec nice -n 10 rm -rf {} +",
 			"find / -exec flock /tmp/lock rm -rf {} \\;",
 		];
@@ -1521,6 +1522,7 @@ describe("safety-regressions", () => {
 			["unclosed ${", `cd ${"${".repeat(15000)}`],
 			["unclosed {", `cd ${"{".repeat(15000)}`],
 			["unclosed { with trailing }", `cd ${"{".repeat(15000)} }`],
+			["unclosed { with an escaped trailing }", `cd ${"{".repeat(60000)}\\}`],
 			["bot-home prefix with unclosed ${", `cd ~/.jabbu/${"${".repeat(15000)}`],
 		])("%s finishes well under 1s", (_label, brief) => {
 			const t0 = cpuNow();

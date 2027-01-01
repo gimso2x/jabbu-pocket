@@ -475,6 +475,7 @@ function readCdWordEnd(line: string, from: number, state: CdWordScanState): numb
 					}
 					j += 1;
 				}
+				if (!closed && j >= line.length) state.braceFailBefore = line.length;
 				if (closed) continue;
 			}
 			i += 1;
