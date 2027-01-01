@@ -293,10 +293,24 @@ describe("classifyFailure", () => {
 			"get_last_assistant_text failed: no response to get_last_assistant_text within 5s",
 			"omp stream broken: bad chunk",
 			"invalid DeepSeek snapshot: malformed input at position 22049: invalid JSON",
+			"websocket closed (1006)",
+			"websocket closed (1001)",
+			"websocket closed (1012)",
+			"websocket closed (1013)",
+			"websocket closed before response.completed",
+			"stream closed before response.completed",
+			"tunnel response was cut short",
+			"tunnel closed before the response ended",
+			"stream disconnected before completion",
 		]) {
 			expect(classifyFailure(msg)).toEqual({ kind: "transient" });
 		}
-		for (const innocent of ["completed in 500ms", "failed at line 500"]) {
+		for (const innocent of [
+			"completed in 500ms",
+			"failed at line 500",
+			"websocket closed (released)",
+			"websocket closed (1000)",
+		]) {
 			expect(classifyFailure(innocent)).toEqual({ kind: "unknown" });
 		}
 	});

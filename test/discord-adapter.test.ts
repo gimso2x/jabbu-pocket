@@ -1469,7 +1469,10 @@ describe("discord-adapter", () => {
 
 	describe("replies to the bot's posts", () => {
 		const PEER = "200000000000000001";
-		type Referenced = { id: string; author: { id: string; bot?: boolean }; content: string };
+		type Referenced = NonNullable<DiscordMessageEvent["referenced_message"]> & {
+			author: { id: string; bot?: boolean };
+			content: string;
+		};
 		const botPost = (content = "이전 답"): Referenced => ({ id: nextId(), author: { id: BOT, bot: true }, content });
 		/**
 		 * A Discord reply (type 19) to `ref` with the ping turned off: nothing in `mentions`. A pinging reply lists the
@@ -1566,6 +1569,88 @@ describe("discord-adapter", () => {
 				undefined,
 			]);
 			expect(inbound[2]?.text).toBe("그거");
+		});
+
+		test("a reply to an embed-only or forwarded message quotes its readable text when content is empty", async () => {
+			await adapter({ peerBots: [{ userId: PEER, name: "떡" }] });
+			await transport.emitMessage(
+				replyTo(
+					{
+						id: nextId(),
+						author: { id: BOT, bot: true },
+						content: "",
+						embeds: [
+							{
+								title: "빌드 알림",
+								description: "성공했습니다",
+								fields: [{ name: "커밋", value: "abc1234" }],
+								footer: { text: "ci" },
+							},
+						],
+					},
+					"확인",
+					inDm,
+				),
+			);
+			await transport.emitMessage(
+				replyTo(
+					{
+						id: nextId(),
+						author: { id: OWNER },
+						content: "",
+						message_snapshots: [{ message: { content: "전달된 원문" } }],
+					},
+					"이거 봐",
+					inDm,
+				),
+			);
+			await transport.emitMessage(
+				replyTo(
+					{
+						id: nextId(),
+						author: { id: OWNER },
+						content: "",
+						message_snapshots: [
+							{ message: { content: "", embeds: [{ title: "경보 카드", description: "디스크 90%" }] } },
+						],
+					},
+					"원인 확인",
+					inDm,
+				),
+			);
+			await transport.emitMessage(
+				replyTo(
+					{
+						id: nextId(),
+						author: { id: PEER, bot: true },
+						content: "직접 적은 글",
+						embeds: [{ title: "무시될 임베드" }],
+					},
+					"우선순위",
+					inDm,
+				),
+			);
+			await transport.emitMessage(
+				replyTo(
+					{
+						id: nextId(),
+						author: { id: STRANGER },
+						content: "",
+						embeds: [{ title: "외부 임베드" }],
+						message_snapshots: [{ message: { content: "외부 전달" } }],
+					},
+					"남 글 답장",
+					inDm,
+				),
+			);
+			expect(inbound.map((m) => quotedLine(m.text))).toEqual([
+				"답장 대상(이 봇): 빌드 알림 성공했습니다 커밋: abc1234 ci",
+				"답장 대상(오너): [전달] 전달된 원문",
+				"답장 대상(오너): [전달] 경보 카드 디스크 90%",
+				"답장 대상(떡): 직접 적은 글",
+				undefined,
+			]);
+			expect(inbound[4]?.text).toBe("남 글 답장");
 		});
 	});
 

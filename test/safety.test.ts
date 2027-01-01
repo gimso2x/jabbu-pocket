@@ -21,7 +21,7 @@ import { DiscordChannel } from "../src/discord/channel";
 import type { DiscordInteraction } from "../src/discord/transport";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { createLogger } from "../src/log";
-import { buildChildEnv } from "../src/omp/env";
+import { buildChildEnv, NONINTERACTIVE_GIT_ENV } from "../src/omp/env";
 import { clearSecretIndex, indexSecretValue, redact } from "../src/redact";
 import {
 	ApprovalBroker,
@@ -230,7 +230,7 @@ describe("prompt and child environment", () => {
 			{ OMP_WIKI_NOTE_DISABLE: "1" },
 			{ PATH: "/bin", SLACK_BOT_TOKEN: "xoxb-TEST-0", DISCORD_BOT_TOKEN: "disc-TEST-0", JABBU_HOME: "/h", KEEP: "yes" },
 		);
-		expect(env).toEqual({ PATH: "/bin", KEEP: "yes", OMP_WIKI_NOTE_DISABLE: "1" });
+		expect(env).toEqual({ PATH: "/bin", KEEP: "yes", ...NONINTERACTIVE_GIT_ENV, OMP_WIKI_NOTE_DISABLE: "1" });
 		expect(() => buildChildEnv({ SLACK_APP_TOKEN: "x" }, {})).toThrow();
 		expect(() => buildChildEnv({ DISCORD_BOT_TOKEN: "x" }, {})).toThrow();
 	});
@@ -240,7 +240,7 @@ describe("prompt and child environment", () => {
 			{},
 			{ PATH: "/bin", LD_PRELOAD: "/x.so", LD_LIBRARY_PATH: "/l", DYLD_INSERT_LIBRARIES: "/y" },
 		);
-		expect(env).toEqual({ PATH: "/bin" });
+		expect(env).toEqual({ PATH: "/bin", ...NONINTERACTIVE_GIT_ENV });
 		expect(() => buildChildEnv({ LD_PRELOAD: "/x.so" }, {})).toThrow();
 		expect(() => buildChildEnv({ DYLD_INSERT_LIBRARIES: "/y" }, {})).toThrow();
 	});
@@ -273,6 +273,12 @@ describe("floors prompt answer format", () => {
 			expect(prompt).not.toContain("답변 형식");
 			expect(prompt).not.toContain("jabbu_monitor_add");
 		}
+	});
+
+	test("the owner DM monitor line tells the model to send completed results without waiting for estimates", () => {
+		const prompt = buildFloorsPrompt("/bot/home/secrets", ORIGIN);
+		expect(prompt).toContain("완료된 결과는 예상 시간·마감을 기다리지 말고 준비되면 바로 보낸다");
+		expect(prompt).toContain("오너가 특정 시각·조건 전달을 명시한 때만 보류");
 	});
 
 	test("the thread lookup line names this home's ledger, not ~/.jabbu/jabbu.db", () => {

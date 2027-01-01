@@ -905,6 +905,39 @@ describe("diffPr", () => {
 		const again = diffPr(first.entry, snap, who(), "2026-11-17T00:10:00.000Z");
 		expect(again.entry.seen).toEqual(["ic:1"]);
 	});
+
+	test("draft→ready 전환만 알리고 첫 읽기·구 커서·ready→draft·머지 직행은 알리지 않는다", () => {
+		const base = { head: sha("a"), url: PR_URL, feedback: [], failed: [] };
+		const draftOpen = { ...base, state: "open" as const, draft: true };
+		const readyOpen = { ...base, state: "open" as const, draft: false };
+
+		const first = diffPr(undefined, draftOpen, who(), "2026-11-17T00:00:00.000Z");
+		expect(first.events.map((e) => e.kind)).toEqual(["baseline"]);
+		expect(first.entry.draft).toBe(true);
+
+		const turnedReady = diffPr(first.entry, readyOpen, who(), "2026-11-17T00:10:00.000Z");
+		expect(turnedReady.events.map((e) => e.kind)).toEqual(["ready"]);
+		expect(turnedReady.entry.draft).toBe(false);
+		expect(prWatchLine({ kind: "ready", url: PR_URL })).toBe(
+			`🟢 PR이 초안(draft)에서 리뷰 준비(ready)로 바뀌었습니다 · ${PR_URL}`,
+		);
+
+		const turnedDraft = diffPr(turnedReady.entry, draftOpen, who(), "2026-11-17T00:20:00.000Z");
+		expect(turnedDraft.events).toEqual([]);
+		expect(turnedDraft.entry.draft).toBe(true);
+
+		const legacyCursor = { ...first.entry, draft: undefined };
+		expect(diffPr(legacyCursor, readyOpen, who(), "2026-11-17T00:30:00.000Z").events).toEqual([]);
+
+		const mergedDirect = diffPr(
+			first.entry,
+			{ ...base, state: "merged" as const, draft: false },
+			who(),
+			"2026-11-17T00:40:00.000Z",
+		);
+		expect(mergedDirect.events.map((e) => e.kind)).toEqual(["merged"]);
+		expect(mergedDirect.entry.draft).toBeUndefined();
+	});
 });
 
 const SHA = "a".repeat(40);

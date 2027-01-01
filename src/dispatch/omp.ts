@@ -1,5 +1,5 @@
 import { remoteShellQuote } from "../core/remote-shell";
-import { buildChildEnv, withOmpProfile } from "../omp/env";
+import { buildChildEnv, NONINTERACTIVE_GIT_ENV, withOmpProfile } from "../omp/env";
 import { withHostedBaseOverlay } from "../omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../omp/process-runner-types";
 import { withSystemPromptFile } from "../omp/system-prompt-file";
@@ -13,6 +13,7 @@ export { remoteShellQuote };
 export function dispatchEnv(inherited: Record<string, string | undefined>): Record<string, string> {
 	const env = buildChildEnv({}, inherited);
 	for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+	Object.assign(env, NONINTERACTIVE_GIT_ENV);
 	env.LC_ALL = env.LC_ALL ?? "C.UTF-8";
 	env.OMP_NONINTERACTIVE = "1";
 	return env;

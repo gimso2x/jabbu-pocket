@@ -250,9 +250,12 @@ describe("test-infra", () => {
 			const [run] = readRecording(dir);
 			expect(run?.env.KEEP_ME).toBe("kept");
 			for (const key of ["SLACK_BOT_TOKEN", "JABBU_HOME", "GIT_CONFIG_GLOBAL"]) expect(run?.env[key]).toBeUndefined();
-			// The one GIT_* the host sets itself: a check's git reads real objects, not `git replace` stand-ins.
-			const gitKeys = Object.keys(run?.env ?? {}).filter((key) => key.startsWith("GIT_"));
-			expect(gitKeys).toEqual(["GIT_NO_REPLACE_OBJECTS"]);
+			// The host forces non-interactive git defaults (via `dispatchEnv`) and `GIT_NO_REPLACE_OBJECTS` so checks never hang on editors/prompts or read `git replace` stand-ins.
+			const gitKeys = Object.keys(run?.env ?? {})
+				.filter((key) => key.startsWith("GIT_"))
+				.sort();
+			expect(gitKeys).toEqual(["GIT_EDITOR", "GIT_NO_REPLACE_OBJECTS", "GIT_SEQUENCE_EDITOR", "GIT_TERMINAL_PROMPT"]);
+			expect(run?.env.GCM_INTERACTIVE).toBe("Never");
 		});
 
 		test("the omp RPC argv carries the prompt as one element, not as shell text", async () => {

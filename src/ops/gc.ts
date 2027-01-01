@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pruneStaleAtomicTmps } from "../atomic-write";
 import { isThreadOrigin } from "../core/normalize";
 import { sessionDirFor } from "../core/origin";
 import { isLaneOrigin, isTaskOrigin, MONITOR_ORIGIN_PREFIX } from "../core/origin-prefixes";
@@ -49,6 +50,55 @@ export interface GcResult {
 	ledgerRemoved: ledgerGc.LedgerRemoved;
 	applyReceiptsRemoved: string[];
 	sessionBackupsRemoved: string[];
+	staleAtomicTmpsRemoved: string[];
+}
+
+function isPlainDir(path: string): boolean {
+	try {
+		return lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+	} catch {
+		return false;
+	}
+}
+
+function childDirNames(dir: string): string[] {
+	if (!isPlainDir(dir)) return [];
+	try {
+		return readdirSync(dir)
+			.sort()
+			.filter((name) => isPlainDir(join(dir, name)));
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Sweeps crash-left `<target>.tmp-<uuid>` staging files under known `writeFileAtomic` directories.
+ * Excludes `secrets/` (avoid echoing secret file names in gc output) and `backups/` (handled by `reapStaleBackupTmps`).
+ */
+function pruneHomeAtomicTmps(homeDir: string, now: number, dryRun: boolean): string[] {
+	const targets: Array<{ abs: string; rel: string }> = [
+		{ abs: homeDir, rel: "" },
+		{ abs: join(homeDir, "logs"), rel: "logs" },
+		{ abs: join(homeDir, "session-backups"), rel: "session-backups" },
+	];
+	for (const origin of childDirNames(join(homeDir, "session-backups"))) {
+		targets.push({ abs: join(homeDir, "session-backups", origin), rel: join("session-backups", origin) });
+	}
+	const wikiDir = join(homeDir, "wiki");
+	if (isPlainDir(wikiDir)) targets.push({ abs: join(wikiDir, "outbox"), rel: join("wiki", "outbox") });
+	const lanesDir = join(homeDir, "lanes");
+	for (const lane of childDirNames(lanesDir)) {
+		targets.push({ abs: join(lanesDir, lane, "artifacts"), rel: join("lanes", lane, "artifacts") });
+	}
+	const removed: string[] = [];
+	for (const target of targets) {
+		if (!isPlainDir(target.abs)) continue;
+		for (const name of pruneStaleAtomicTmps(target.abs, { now, dryRun })) {
+			removed.push(target.rel === "" ? name : join(target.rel, name));
+		}
+	}
+	return removed;
 }
 
 /**
@@ -69,6 +119,7 @@ export function gcSessions(options: GcOptions): GcResult {
 		// Receipts and pre-heal backups live outside the database, so they prune even when the ledger is gone.
 		applyReceiptsRemoved: pruneApplyReceipts(options.homeDir, APPLY_RECEIPT_KEEP, options.dryRun ?? false),
 		sessionBackupsRemoved: pruneSessionBackups(options.homeDir, SESSION_BACKUP_KEEP, options.dryRun ?? false),
+		staleAtomicTmpsRemoved: pruneHomeAtomicTmps(options.homeDir, options.now, options.dryRun ?? false),
 	};
 	const dbPath = join(options.homeDir, "jabbu.db");
 	if (!existsSync(dbPath)) return result;

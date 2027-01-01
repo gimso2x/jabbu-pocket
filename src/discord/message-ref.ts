@@ -60,3 +60,13 @@ export function forwardedTexts(snapshots: DiscordMessageEvent["message_snapshots
 	}
 	return out;
 }
+
+/** Readable text of a replied-to message: its own `content`, else forwarded snapshot text, else embed text. */
+export function referencedMessageText(ref: DiscordMessageEvent["referenced_message"]): string {
+	const own = ref?.content ?? "";
+	if (own.trim() !== "") return own;
+	const forwarded = forwardedTexts(ref?.message_snapshots);
+	if (forwarded.length > 0) return `[전달] ${forwarded.join(" ")}`;
+	const embeds = (ref?.embeds ?? []).map(embedText).filter((part) => part !== "");
+	return embeds.join(" ");
+}

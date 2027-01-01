@@ -2117,6 +2117,58 @@ describe("jabbu-pocket gc", () => {
 		expect(existsSync(join(other, "20261129T000000000Z.jsonl"))).toBe(true);
 	});
 
+	test("sweeps stale atomic-write temp files under home directories while skipping young ones, links and secrets", () => {
+		const uuid = "12345678-1234-1234-1234-123456789012";
+		const now = Date.now();
+		const oldSec = (now - 2 * 60 * 60 * 1000) / 1000;
+		const freshSec = (now - 5 * 60 * 1000) / 1000;
+		const logs = join(home.dir, "logs");
+		const backupOrigin = join(home.dir, "session-backups", encodeURIComponent(ORIGIN));
+		const laneArtifacts = join(home.dir, "lanes", "demo", "artifacts");
+		const wikiOutbox = join(home.dir, "wiki", "outbox");
+		const secrets = join(home.dir, "secrets");
+		for (const d of [logs, backupOrigin, laneArtifacts, wikiOutbox, secrets]) mkdirSync(d, { recursive: true });
+		const staleFiles = [
+			[join(home.dir, `sweep-heartbeat.tmp-${uuid}`), `sweep-heartbeat.tmp-${uuid}`],
+			[join(logs, `apply.json.tmp-${uuid}`), join("logs", `apply.json.tmp-${uuid}`)],
+			[
+				join(backupOrigin, `s.jsonl.tmp-${uuid}`),
+				join("session-backups", encodeURIComponent(ORIGIN), `s.jsonl.tmp-${uuid}`),
+			],
+			[join(wikiOutbox, `note.json.tmp-${uuid}`), join("wiki", "outbox", `note.json.tmp-${uuid}`)],
+			[join(laneArtifacts, `a.tmp-${uuid}`), join("lanes", "demo", "artifacts", `a.tmp-${uuid}`)],
+		] as const;
+		for (const [abs] of staleFiles) {
+			writeFileSync(abs, "stale");
+			utimesSync(abs, oldSec, oldSec);
+		}
+		const young = join(home.dir, `freeze.json.tmp-${uuid}`);
+		writeFileSync(young, "young");
+		utimesSync(young, freshSec, freshSec);
+		const secretTmp = join(secrets, `token.tmp-${uuid}`);
+		writeFileSync(secretTmp, "secret");
+		utimesSync(secretTmp, oldSec, oldSec);
+		const outside = mkdtempSync(join(tmpdir(), "jabbu-gc-link-"));
+		const outsideTmp = join(outside, `ext.tmp-${uuid}`);
+		writeFileSync(outsideTmp, "outside");
+		utimesSync(outsideTmp, oldSec, oldSec);
+		symlinkSync(outside, join(home.dir, "session-backups", "linked-origin"));
+		try {
+			const expected = staleFiles.map(([, rel]) => rel);
+			const dry = runGc(home.dir, { now, dryRun: true });
+			expect(dry.staleAtomicTmpsRemoved.sort()).toEqual([...expected].sort());
+			expect(existsSync(staleFiles[0][0])).toBe(true);
+			const real = runGc(home.dir, { now });
+			expect(real.staleAtomicTmpsRemoved.sort()).toEqual([...expected].sort());
+			for (const [abs] of staleFiles) expect(existsSync(abs)).toBe(false);
+			expect(existsSync(young)).toBe(true);
+			expect(existsSync(secretTmp)).toBe(true);
+			expect(existsSync(outsideTmp)).toBe(true);
+		} finally {
+			rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
 	/** A cron monitor added through the store, with a claimed `monitor_slots` row (created at its slot) per `slotAts`. */
 	function monitorWithSlots(name: string, slotAts: number[]): string {
 		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => Date.now() });

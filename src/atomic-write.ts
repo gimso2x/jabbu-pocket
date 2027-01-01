@@ -1,5 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, fchmodSync, fsyncSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	fchmodSync,
+	fsyncSync,
+	lstatSync,
+	openSync,
+	readdirSync,
+	renameSync,
+	rmSync,
+	writeSync,
+} from "node:fs";
+import { join } from "node:path";
 
 /**
  * Creates a new regular file strictly without following symlinks (`O_CREAT | O_EXCL | O_NOFOLLOW`). A given `mode`
@@ -70,3 +82,42 @@ export const PRIVATE_DURABLE = { mode: 0o600, fsync: true } as const;
  * stall gate reads it for, so paying a disk flush on every beat buys nothing.
  */
 export const PRIVATE_MODE = { mode: 0o600 } as const;
+
+const ATOMIC_TMP_NAME = /^.+\.tmp-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Far beyond any live atomic write, so a concurrent writer's staging file is never removed. */
+const STALE_ATOMIC_TMP_MAX_AGE_MS = 60 * 60 * 1000;
+
+/**
+ * Removes crash-left `<target>.tmp-<uuid>` staging files in `dir` older than `maxAgeMs` (default 1 hour).
+ * Only plain regular files matching the full UUID suffix are touched: symlinks, directories, FIFOs, look-alikes
+ * and younger files (including future mtimes) are left alone. Never throws; returns the sorted file names removed
+ * (or eligible under `dryRun`).
+ */
+export function pruneStaleAtomicTmps(
+	dir: string,
+	options: { now?: number; maxAgeMs?: number; dryRun?: boolean } = {},
+): string[] {
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return [];
+	}
+	const now = options.now ?? Date.now();
+	const maxAgeMs = options.maxAgeMs ?? STALE_ATOMIC_TMP_MAX_AGE_MS;
+	const dryRun = options.dryRun ?? false;
+	const removed: string[] = [];
+	for (const name of names.sort()) {
+		if (!ATOMIC_TMP_NAME.test(name)) continue;
+		const path = join(dir, name);
+		try {
+			const stat = lstatSync(path, { throwIfNoEntry: false });
+			if (stat === undefined || !stat.isFile() || now - stat.mtimeMs <= maxAgeMs) continue;
+			if (!dryRun) rmSync(path);
+			removed.push(name);
+		} catch {
+			// Best effort: an entry that vanishes or cannot be unlinked is left for the next sweep.
+		}
+	}
+	return removed;
+}

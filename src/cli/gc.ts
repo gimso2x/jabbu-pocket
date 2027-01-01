@@ -50,6 +50,7 @@ export const gcCommand = command(async (args: string[], homeDir: string) => {
 		["lane_artifacts_", "path", result.laneArtifactsRemoved],
 		["apply_receipt_", "name", result.applyReceiptsRemoved],
 		["session_backup_", "name", result.sessionBackupsRemoved],
+		["stale_tmp_", "path", result.staleAtomicTmpsRemoved],
 	] as const)
 		for (const value of removed) out(`gc ${what}${verb} ${field}=${escapeControl(value)}`);
 	const counts = {
@@ -63,6 +64,7 @@ export const gcCommand = command(async (args: string[], homeDir: string) => {
 		sessions_skipped: result.sessionsSkipped.length,
 		apply_receipts: result.applyReceiptsRemoved.length,
 		session_backups: result.sessionBackupsRemoved.length,
+		stale_tmps: result.staleAtomicTmpsRemoved.length,
 		alert_incidents: rows.alertIncidents,
 		monitor_incidents: rows.monitorIncidents,
 		board_posts: rows.boardPosts,

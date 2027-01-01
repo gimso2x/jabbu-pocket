@@ -7,6 +7,7 @@ import { doctorCommand } from "../src/cli/index";
 import { unitsCommand } from "../src/cli/units";
 import { loadConfig } from "../src/config";
 import { checkBackupBundle } from "../src/daemon/doctor";
+import { NONINTERACTIVE_GIT_ENV } from "../src/omp/env";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup, STAMP_FILE } from "../src/ops/backup";
 import { collectGates } from "../src/ops/gates";
@@ -128,14 +129,21 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 		expect(loadConfig(home.dir).dispatchHosts?.h?.workDir).toBe("~/w");
 	});
 
-	test("#12 doctor's ssh children get no Slack, bot or git variables", async () => {
+	test("#12 doctor's ssh children get no Slack, bot or inherited git variables, only the non-interactive git ones", async () => {
 		writeHosts({ runtime: "ssh-omp" });
 		const seen: Array<Record<string, string> | undefined> = [];
 		const run: ProcessRunner = async (_cmd, opts) => {
 			seen.push(opts.env);
 			return { code: 0, stdout: "", stderr: "", timedOut: false };
 		};
-		const saved = { SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN, JABBU_HOME: process.env.JABBU_HOME };
+		const saved = {
+			SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN,
+			JABBU_HOME: process.env.JABBU_HOME,
+			GIT_DIR: process.env.GIT_DIR,
+			GIT_EDITOR: process.env.GIT_EDITOR,
+		};
+		process.env.GIT_DIR = "/nonexistent/redirected.git";
+		process.env.GIT_EDITOR = "vim";
 		process.env.SLACK_BOT_TOKEN = "xoxb-TEST-0";
 		process.env.JABBU_HOME = home.dir;
 		try {
@@ -149,7 +157,9 @@ describe("doctor (qa-j #11 #12 #13 #107)", () => {
 		expect(seen).toHaveLength(2);
 		for (const env of seen) {
 			expect(env).toBeDefined();
-			expect(Object.keys(env ?? {}).filter((key) => /^(SLACK_|JABBU_|GIT_)/.test(key))).toEqual([]);
+			expect(
+				Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => /^(SLACK_|JABBU_|GIT_|GCM_)/.test(key))),
+			).toEqual(NONINTERACTIVE_GIT_ENV);
 		}
 	});
 

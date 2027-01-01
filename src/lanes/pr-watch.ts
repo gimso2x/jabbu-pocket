@@ -55,6 +55,7 @@ type FailedCheck = { key: string; name: string; conclusion: string; url: string 
 type Commit = { sha: string; people: string[] };
 interface PrSnapshot {
 	state: State;
+	draft?: boolean;
 	head: string;
 	url: string;
 	mergeSha?: string;
@@ -133,7 +134,10 @@ function commitOf(raw: unknown, who: PrWatchWho): Commit {
 	return { sha: row.sha, people: names.length === 0 ? ["unknown"] : others };
 }
 
-async function readMeta(api: Api, pull: string): Promise<Pick<PrSnapshot, "state" | "head" | "url" | "mergeSha">> {
+async function readMeta(
+	api: Api,
+	pull: string,
+): Promise<Pick<PrSnapshot, "state" | "head" | "url" | "mergeSha" | "draft">> {
 	const bad = "incomplete pull request";
 	const body = shaped(await api(pull), { head: "object", state: "string", merged: "boolean" }, bad);
 	const { sha: head } = shaped(body.head, { sha: "string" }, bad);
@@ -141,6 +145,7 @@ async function readMeta(api: Api, pull: string): Promise<Pick<PrSnapshot, "state
 	const merge = body.merge_commit_sha;
 	return {
 		state: body.state === "open" ? "open" : body.merged ? "merged" : "closed",
+		...(typeof body.draft === "boolean" ? { draft: body.draft } : {}),
 		head,
 		url: safeUrl(body.html_url),
 		...(body.merged && typeof merge === "string" ? { mergeSha: merge } : {}),
@@ -233,7 +238,7 @@ async function fetchPr(api: Api, ref: PrRef, prev: LanePrWatch | undefined, who:
 	}
 	if (meta.state === "open") snap.failed = await readFailed(api, repo, meta.head);
 	const after = await readMeta(api, pull);
-	if (after.head !== meta.head || after.state !== meta.state) {
+	if (after.head !== meta.head || after.state !== meta.state || after.draft !== meta.draft) {
 		throw new Error("the PR changed while it was read; this snapshot is dropped");
 	}
 	return snap;
@@ -241,6 +246,7 @@ async function fetchPr(api: Api, ref: PrRef, prev: LanePrWatch | undefined, who:
 
 type PrWatchEvent =
 	| { kind: "baseline"; head: string; state: State; known: number; url: string }
+	| { kind: "ready"; url: string }
 	| { kind: "feedback"; feedbackKind: string; by: string; url: string; body: string }
 	| { kind: "head-moved"; by: string[]; added: number; from: string; to: string; rewritten: boolean; url: string }
 	| { kind: "ci-fail"; name: string; conclusion: string; head: string; url: string }
@@ -265,6 +271,8 @@ export const prWatchLine = (event: PrWatchEvent): string => {
 	switch (event.kind) {
 		case "baseline":
 			return `👀 PR 추적을 시작합니다(기준선 head=${short(event.head)}, 상태=${event.state}) · 기존 ${event.known}건은 알리지 않습니다 · ${link(event.url)}`;
+		case "ready":
+			return `🟢 PR이 초안(draft)에서 리뷰 준비(ready)로 바뀌었습니다 · ${link(event.url)}`;
 		case "feedback": {
 			const label = FEEDBACK_LABELS[event.feedbackKind] ?? event.feedbackKind;
 			const quoted = event.body === "" ? [] : [quotedText(excerpt(event.body))];
@@ -339,6 +347,7 @@ export const diffPr = (
 	if (prev === undefined) {
 		events.push({ kind: "baseline", head, state, known: feedback.length + failed.length, url });
 	} else {
+		if (state === "open" && prev.draft === true && snap.draft === false) events.push({ kind: "ready", url });
 		for (const { kind: feedbackKind, by, url, body } of feedback)
 			events.push({ kind: "feedback", feedbackKind, by, url, body });
 		const by = [...new Set(moved?.added.flatMap((commit) => commit.people))];
@@ -352,8 +361,9 @@ export const diffPr = (
 	if (state === "closed") events.push({ kind: "closed" });
 	const seen = capSeen([...old, ...[...feedback, ...failed].map(({ key }) => key)]);
 	const commits = snap.commits ?? prev?.commits ?? [];
+	const draft = state === "open" && snap.draft !== undefined ? { draft: snap.draft } : {};
 	const ended = state === "open" ? {} : { closedAt: now };
-	return { events, entry: { head, commits, seen, state, polledAt: now, ...ended } };
+	return { events, entry: { head, commits, seen, state, ...draft, polledAt: now, ...ended } };
 };
 
 const PROBE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
@@ -361,6 +371,7 @@ const PROBE_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       headRefOid
       state
+      isDraft
       updatedAt
       commits(last: 1) {
         nodes {
@@ -408,7 +419,12 @@ export const probePass = async (input: {
 	const nodes = rec(pull.commits)?.nodes;
 	const rollup = rec(rec(Array.isArray(nodes) ? nodes[0] : undefined)?.commit)?.statusCheckRollup;
 	const checks = rec(rollup)?.state;
-	const mark = { updatedAt: pull.updatedAt, checks: typeof checks === "string" ? checks : "" };
+	const draft = typeof pull.isDraft === "boolean" ? pull.isDraft : undefined;
+	const mark = {
+		updatedAt: pull.updatedAt,
+		checks: typeof checks === "string" ? checks : "",
+		...(draft === undefined ? {} : { draft }),
+	};
 	// 마지막 상세 읽기가 오래되면 프로브가 못 보는 변화를 줍는다(마크가 없는 옛 커서도 이번에 읽는다).
 	const fullAt = prev?.fullAt ?? prev?.polledAt ?? "";
 	const same =
@@ -417,7 +433,8 @@ export const probePass = async (input: {
 		prev.head === pull.headRefOid &&
 		prev.state === pull.state.toLowerCase() &&
 		prev.probe?.updatedAt === mark.updatedAt &&
-		prev.probe.checks === mark.checks;
+		prev.probe.checks === mark.checks &&
+		prev.probe.draft === mark.draft;
 	return same ? { same, entry: { ...prev, polledAt: now, fullAt, probe: mark } } : { same: false, mark };
 };
 
