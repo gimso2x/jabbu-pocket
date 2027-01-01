@@ -30,7 +30,16 @@ export interface DiscordMessageEvent {
 	mentions?: ReadonlyArray<DiscordUser> | undefined;
 	message_reference?: { message_id?: string; channel_id?: string; guild_id?: string } | undefined;
 	/** The message a reply (type 19) answers; `null` when it was deleted. Its author or text can be missing. */
-	referenced_message?: { id: string; author?: DiscordUser | null; content?: string } | null | undefined;
+	referenced_message?:
+		| {
+				id: string;
+				author?: DiscordUser | null;
+				content?: string;
+				embeds?: ReadonlyArray<DiscordInboundEmbed> | undefined;
+				message_snapshots?: ReadonlyArray<DiscordMessageSnapshot> | undefined;
+		  }
+		| null
+		| undefined;
 	attachments?: ReadonlyArray<DiscordAttachment> | undefined;
 	/** Rich embeds of the message (a peer bot's card); only their text is read. */
 	embeds?: ReadonlyArray<DiscordInboundEmbed> | undefined;

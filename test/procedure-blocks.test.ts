@@ -3,7 +3,7 @@ import * as fsSync from "node:fs";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { buildProcedureBlocks } from "../src/monitors/procedure-blocks";
+import { buildMonitorPrompt, buildProcedureBlocks } from "../src/monitors/procedure-blocks";
 import { MonitorSpecError, resolveProcedureFile } from "../src/monitors/spec";
 
 let dir: string;
@@ -79,4 +79,14 @@ test("hard links to secrets/ and config.json inside the workspace are refused; a
 	expect(resolveProcedureFile("ok.md", workspace, scriptsRoot)).toBe(join(workspace, "ok.md"));
 	expect(() => resolveProcedureFile("proc.md", workspace, scriptsRoot)).toThrow(MonitorSpecError);
 	expect(() => resolveProcedureFile("proc2.md", workspace, scriptsRoot)).toThrow(MonitorSpecError);
+});
+
+test("buildMonitorPrompt requires reporting failed or unverified checks unless the instruction sets its own rule", () => {
+	const prompt = buildMonitorPrompt({ name: "disk", instruction: "디스크 확인" }, { slotAt: 0, payload: null });
+	expect(prompt).toContain("정확히 NO_REPORT 한 단어로만 답하세요.");
+	expect(prompt).toContain("첫 줄을 [SILENT]로 하세요.");
+	expect(prompt).toContain("지시에 실패 처리 규칙이 따로 없는 한");
+	expect(prompt).toContain(
+		"확인·검사가 실패했거나 검증하지 못했을 때는 NO_REPORT·[SILENT]로 넘기지 말고 실패 사실을 보고하세요.",
+	);
 });

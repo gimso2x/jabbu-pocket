@@ -50,6 +50,12 @@ describe("lane-workflow", () => {
 				expect(at).toBeLessThan(evidence);
 			}
 		});
+
+		test("tells the lane to claim done as soon as ready unless the owner specified a time or condition", () => {
+			const prompt = promptOf(undefined);
+			expect(prompt).toContain("준비되면 예상 시간·마감을 기다리지 말고 바로 호출하세요");
+			expect(prompt).toContain("오너가 명시한 전달 시각·조건이 있을 때만 보류");
+		});
 	});
 
 	describe("lane prompt first line", () => {

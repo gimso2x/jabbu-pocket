@@ -69,7 +69,7 @@ import { redact } from "../redact";
 import type { DiscordAdapterOptions } from "./adapter-options";
 import { removeLeftoverStatus } from "./adapter-status";
 import { buttonRows } from "./components";
-import { forwardedTexts, refInOtherChannel, refMismatch } from "./message-ref";
+import { forwardedTexts, referencedMessageText, refInOtherChannel, refMismatch } from "./message-ref";
 import { type PeerWake, peerWakeFor } from "./peer-wake";
 
 export type { DiscordAdapterOptions } from "./adapter-options";
@@ -712,7 +712,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	/** Prompt context line for a reply (`답장 대상(<author>): …`); only bot/owner/peer posts, no extra API call. */
 	#replyContext(ref: DiscordMessageEvent["referenced_message"], botUserId: string): string | undefined {
 		const author = ref?.author?.id;
-		const content = ref?.content?.replace(/\s+/g, " ").trim() ?? "";
+		const content = referencedMessageText(ref).replace(/\s+/g, " ").trim();
 		if (author === undefined || content === "") return undefined;
 		const label =
 			author === botUserId

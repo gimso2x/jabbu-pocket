@@ -203,7 +203,7 @@ export function buildLanePrompt(input: {
 			: "- 전체 테스트는 `bun run test`로 한다(호스트에서 한 번에 하나씩 줄을 선다). 수정 중에는 고친 파일의 테스트만 돌린다.",
 		"- 중요한 단계(마일스톤)를 끝낼 때마다 host tool `jabbu_lane_progress`({text, evidence: {file}})로 한 줄 보고하세요. evidence.file은 그 단계를 보이는 worktree 안의 일반 파일(테스트 로그·바뀐 소스 등)이고 코어가 sha256을 남깁니다. 파일이 없거나 링크이거나 worktree 밖이면 보고가 기록되지 않습니다.",
 		"- 오너 결정이 필요하면 `jabbu_lane_progress`를 `needsOwner: true`와 함께 부르고 질문을 적은 뒤 턴을 끝내세요(이 보고는 증거 파일이 없어도 됩니다). 되돌릴 수 있는 질문이면 `reversible: true`와 `recommend`(추천안 한 줄)를 함께 주세요 — 오너가 일정 시간 답하지 않으면 코어가 그 추천안으로 진행하라고 알립니다.",
-		"- 작업을 마치면 변경을 모두 커밋한 뒤 host tool `jabbu_claim_done`({repo, commit, summary})을 호출하세요. repo는 위 프로젝트 디렉터리의 절대경로, commit은 커밋 sha(worktree HEAD)입니다.",
+		"- 작업을 마치면 변경을 모두 커밋한 뒤 host tool `jabbu_claim_done`({repo, commit, summary})을 호출하세요. repo는 위 프로젝트 디렉터리의 절대경로, commit은 커밋 sha(worktree HEAD)입니다. 준비되면 예상 시간·마감을 기다리지 말고 바로 호출하세요(오너가 명시한 전달 시각·조건이 있을 때만 보류).",
 		"- `jabbu_claim_done`의 summary는 다섯 줄로 쓰세요: `결과:`(완료/부분/막힘과 한 줄 요지), `변경:`(파일·동작, 지운 export가 있으면 그 이름), `증거:`(실제로 돌린 명령 그대로와 결과, 어느 수락기준을 보이는지), `미확인:`(돌리지 못한 검사·남은 위험, 없으면 없음), `인계:`(남은 일·오너 결정, 없으면 없음).",
 		"- 완료는 이 도구로만 주장합니다. 코어가 `git status --porcelain`이 비어 있는지, 그 커밋이 존재하고 HEAD인지를 직접 확인하며, 커밋하지 않은 변경이 있으면 not-done입니다.",
 		"- 명령·파일·패키지·함수 이름은 실제 이름과 그대로 대조하세요(예: pip와 pip3, 비슷한 경로). 비슷한 이름으로 확인한 것은 확인이 아닙니다.",
