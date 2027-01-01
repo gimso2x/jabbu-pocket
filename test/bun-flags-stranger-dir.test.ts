@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { JABBU_MAIN, jabbuCli } from "../src/safety/prompt";
 
-describe.skipIf(process.platform === "win32")("bun flags in a stranger's directory", () => {
+describe("bun flags in a stranger's directory", () => {
 	let root: string;
 	let stranger: string;
 	let strangerHome: string;
