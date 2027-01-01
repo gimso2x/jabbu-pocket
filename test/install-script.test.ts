@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { git } from "./helpers/git-fixtures";
@@ -56,8 +67,9 @@ describe("install-script", () => {
 		}
 
 		/** `JABBU_MEMORY_EMBEDDING` defaults to `off`: a run from a terminal must not stop at the y/N question. */
-		function run(f: Fixture, env: Record<string, string>): { code: number; out: string; err: string } {
+		function run(f: Fixture, env: Record<string, string>, cwd?: string): { code: number; out: string; err: string } {
 			const r = Bun.spawnSync(["bash", SCRIPT], {
+				...(cwd === undefined ? {} : { cwd }),
 				env: {
 					HOME: f.root,
 					PATH: `${f.bin}:/usr/bin:/bin`,
@@ -101,6 +113,52 @@ describe("install-script", () => {
 			expect(r.err).toContain("jb update");
 			expect(readFileSync(join(dir, "keep"), "utf8")).toBe("x");
 			expect(existsSync(f.log)).toBe(false);
+		});
+
+		/** Replaces the fake `bun`: it logs its argv and exits 7 on the command that starts with `failing`. */
+		function breakBun(f: Fixture, failing: string): void {
+			writeFileSync(
+				join(f.bin, "bun"),
+				`#!/bin/sh\necho "$*" >> '${f.log}'\ncase "$*" in ${failing}*) exit 7;; esac\n`,
+			);
+		}
+
+		test("a failed bun install removes the folder this run made, so running it again installs", () => {
+			const f = fixture();
+			const dir = join(f.root, "opt", "jabbu");
+			breakBun(f, "install");
+			const failed = run(f, {});
+			expect(failed.code).toBe(7);
+			expect(existsSync(dir)).toBe(false);
+			breakBun(f, "never");
+			expect(run(f, {}).code).toBe(0);
+			expect(git(dir, "rev-parse", "HEAD")).toBe(f.sha("v0.2.0"));
+		});
+
+		test("a missing release tag removes the folder too, a relative JABBU_DIR included", () => {
+			const f = fixture();
+			const r = run(f, { JABBU_DIR: "rel/jabbu", JABBU_TAG: "v9.9.9" }, f.root);
+			expect(r.code).toBe(1);
+			expect(r.err).toContain("v9.9.9");
+			expect(existsSync(join(f.root, "rel", "jabbu"))).toBe(false);
+		});
+
+		test("a failure never removes what was there before; one after bun install keeps the install", () => {
+			const f = fixture();
+			const existing = join(f.root, "existing");
+			mkdirSync(existing);
+			writeFileSync(join(existing, "keep"), "x");
+			const link = join(f.root, "dangling");
+			symlinkSync(join(f.root, "nowhere"), link);
+			breakBun(f, "install");
+			expect(run(f, { JABBU_DIR: existing }).code).toBe(1);
+			expect(readFileSync(join(existing, "keep"), "utf8")).toBe("x");
+			expect(run(f, { JABBU_DIR: link }).code).toBe(1);
+			expect(lstatSync(link).isSymbolicLink()).toBe(true);
+			breakBun(f, "link");
+			const dir = join(f.root, "linked");
+			expect(run(f, { JABBU_DIR: dir }).code).toBe(7);
+			expect(existsSync(join(dir, "version"))).toBe(true);
 		});
 
 		test("JABBU_MEMORY_EMBEDDING=local runs the embedding setup after the install; off skips it", () => {
