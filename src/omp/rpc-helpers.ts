@@ -156,6 +156,14 @@ function loopOf(raw: unknown): OmpState["loop"] {
 	return { ...loop, ...(limit && { limit }), ...(condition && { condition }) };
 }
 
+function reviewingAdvisorsOf(raw: unknown): OmpState["reviewingAdvisors"] {
+	if (!Array.isArray(raw)) return undefined;
+	const names = raw
+		.filter((entry) => fits(entry, { name: hasText, reviewing: (value) => value === true }))
+		.map((entry) => (entry as { name: string }).name.trim());
+	return names.length === 0 ? undefined : names;
+}
+
 /** Maps raw `get_state` RPC data into normalized `OmpState`. */
 export function stateOf(raw: RpcState): OmpState {
 	const { configuredThinkingLevel: configured, thinkingLevel: thinking } = raw;
@@ -168,6 +176,8 @@ export function stateOf(raw: RpcState): OmpState {
 		goal: goalOf(raw.goal),
 		loop: loopOf(raw.loop),
 		fastModeEnabled: typeof raw.fastModeEnabled === "boolean" ? raw.fastModeEnabled : undefined,
+		paused: raw.paused === true ? true : undefined,
+		reviewingAdvisors: reviewingAdvisorsOf(raw.advisors),
 	};
 	return {
 		sessionId: raw.sessionId,
