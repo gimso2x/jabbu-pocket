@@ -1,0 +1,1 @@
+- `jb doctor`: `modelRoles.judge`가 판정 전용 모델이면 정상인데도 `warn config model`이 뜨던 것을 고쳤습니다. 채팅 목록에 없으면 `omp models --json --kind judge`도 봅니다.
