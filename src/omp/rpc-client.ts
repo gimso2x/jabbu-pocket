@@ -71,7 +71,7 @@ const AGENT_EVENT_TYPES: ReadonlySet<unknown> = new Set(
 /** Session-level events (`onSessionEvent`), on top of the agent events. */
 const SESSION_EVENT_TYPES: ReadonlySet<unknown> = new Set([
 	...AGENT_EVENT_TYPES,
-	..."auto_compaction_start auto_compaction_end manual_compaction_start manual_compaction_end auto_retry_start auto_retry_end cache_warming_start cache_warming_end retry_fallback_applied retry_fallback_succeeded ttsr_triggered todo_reminder todo_auto_clear todo_updated irc_message notice thinking_level_changed model_changed goal_updated loop_updated queue_update".split(
+	..."auto_compaction_start auto_compaction_end manual_compaction_start manual_compaction_end auto_retry_start auto_retry_end cache_warming_start cache_warming_end retry_fallback_applied retry_fallback_succeeded ttsr_triggered todo_reminder todo_auto_clear todo_updated irc_message notice thinking_level_changed model_changed goal_updated loop_updated advisor_reviewing_changed paused_changed queue_update".split(
 		" ",
 	),
 	// The session is done: the run ended and nothing is live, queued or scheduled (once per stretch of activity).
@@ -144,6 +144,10 @@ export interface RpcState {
 	/** Current loop-mode state (`RpcLoopState | null`); read field by field. */
 	loop?: unknown;
 	fastModeEnabled?: unknown;
+	/** omp 19.9.2+: configured advisors (`{ name, status, model?, reviewing? }[]`); read field by field. */
+	advisors?: unknown;
+	/** omp 19.9.2+: process-wide user pause (`set_paused`). */
+	paused?: unknown;
 }
 
 /** Where the owner of a client hears about stdout it cannot use (`OmpRpcClient.observe`). */
@@ -497,8 +501,16 @@ export class OmpRpcClient {
 		this.#ask({ type: "open_session", sessionDir }, { resumed: isBoolean, sessionId: isString });
 
 	getState = (): Promise<RpcState> => this.#ask({ type: "get_state" }, STATE);
-	getEntries = (since?: string): Promise<OmpEntries> =>
-		this.#ask({ type: "get_entries", since }, { entries: listOf(isRecord), leafId: orNull });
+	getEntries = (since?: string, options?: { before?: string; limit?: number }): Promise<OmpEntries> =>
+		this.#ask(
+			{
+				type: "get_entries",
+				since,
+				...(options?.before === undefined ? {} : { before: options.before }),
+				...(options?.limit === undefined ? {} : { limit: options.limit }),
+			},
+			{ entries: listOf(isRecord), leafId: orNull },
+		);
 	getLastAssistantText = (timeoutMs?: number): Promise<string | null> =>
 		this.#field({ type: "get_last_assistant_text" }, "text", orNull, timeoutMs);
 	getAvailableModels = (): Promise<Array<{ provider: string; id: string }>> =>

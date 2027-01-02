@@ -276,7 +276,13 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		// Session events also include the agent events `onEvent` delivers, so only the session-only types pass.
 		client.onSessionEvent(
 			whileUp((event) => {
-				if (event.type === "goal_updated" || event.type === "loop_updated") this.#idle.note(event);
+				if (
+					event.type === "goal_updated" ||
+					event.type === "loop_updated" ||
+					event.type === "advisor_reviewing_changed" ||
+					event.type === "paused_changed"
+				)
+					this.#idle.note(event);
 				if (FORWARDED_SESSION_EVENTS.has(event.type)) this.#emit(event);
 				this.#onTailEvent(event);
 			}),
@@ -712,8 +718,10 @@ export class RpcOmpDriver implements OmpSessionDriver {
 		return run;
 	};
 
-	// mailbox.ts reads the cursor per message/per steer; keep it a delta read instead of a whole-session one.
-	leafId = (): Promise<string | null> => leafIdViaCursor((since) => this.entriesSince(since), this.#leafCursor);
+	// mailbox.ts reads the cursor per message/per steer; keep it a delta read on older omp and bounded to 1 entry on
+	// omp 19.9.2+ (`limit: 1`), so a cold start or `unknown_since` fallback never pulls a >64 MiB session.
+	leafId = (): Promise<string | null> =>
+		leafIdViaCursor((since) => this.#call((client) => client.getEntries(since, { limit: 1 })), this.#leafCursor);
 
 	entriesSince = (since?: string): Promise<OmpEntries> => this.#call((client) => client.getEntries(since));
 
