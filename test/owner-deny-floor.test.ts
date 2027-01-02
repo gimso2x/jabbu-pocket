@@ -389,6 +389,29 @@ describe("owner-deny-floor", () => {
 			expect(ownerDeniedIn("psql -c 'DROP\nTABLE jobs;'", ["psql -c *drop table*"])).toEqual(["psql -c *drop table*"]);
 		});
 
+		test.each([
+			["a double quote", 'psql -c "DELETE\nFROM users;"', "*delete from*"],
+			["a double quote on a TRUNCATE", 'psql -c "TRUNCATE\nTABLE inbound;"', "*truncate table*"],
+			["escaped quotes inside a quote", 'psql -c "SELECT \\"x\\"; DELETE\nFROM users;"', "*delete from*"],
+			["a quote inside a shell fence", "작업:\n```sh\npsql -c 'DROP\nTABLE jobs;'\n```", "*drop table*"],
+			["a quote after an apostrophe", "I don't think\nit's a 'DROP\nTABLE jobs;'", "*drop table*"],
+			["a quote of 16 lines", `'DROP\nTABLE jobs;${"\nSELECT 1".repeat(14)}'`, "*drop table*"],
+		])("a deny glob sees the command across lines of %s", (_label, text, glob) => {
+			expect(ownerDeniedIn(text, [glob])).toEqual([glob]);
+		});
+
+		test.each([
+			["a diff fence", "```diff\n'DROP\nTABLE jobs;'\n```"],
+			["an sql fence", "```sql\n'DROP\nTABLE jobs;'\n```"],
+			["a quote interrupted by a json fence", "'DROP\nTABLE\n```json\n{}\n```\njobs;'"],
+			["an unclosed quote", "echo 'unclosed\nDROP\nTABLE jobs;"],
+			["a quote of 17 lines", `'DROP\nTABLE jobs;${"\nSELECT 1".repeat(15)}'`],
+			["a quote over 4096 characters", `'DROP\nTABLE jobs;\n${"x".repeat(4100)}'`],
+			["English apostrophes", "we don't DROP\nTABLE users' guide isn't new"],
+		])("lines are not joined across %s", (_label, text) => {
+			expect(ownerDeniedIn(text, ["*drop table*"])).toBeUndefined();
+		});
+
 		test("list items and placeholders do not join into a denied command", () => {
 			for (const text of ["<li>git</li><li>push</li>", "`git`, `push`", "git log\npush", "git <push>"])
 				expect({ text, denied: ownerDeniedIn(text, ["git push*"]) }).toEqual({ text, denied: undefined });

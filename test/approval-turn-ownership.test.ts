@@ -141,6 +141,11 @@ describe("approval and dialog turn opRef ownership", () => {
 		const op2Approval = broker.ask(OWNER_DM, "op2 approval", { origin: op2 });
 		const op2ApprovalTs = await port.waitForPost(2);
 		await port.waitForButtons(op2ApprovalTs);
+		const standalone = broker.ask(OWNER_DM, "standalone", {
+			origin: { originKey: ORIGIN_KEY, channel: OWNER_DM, threadTs: THREAD },
+		});
+		const standaloneTs = await port.waitForPost(3);
+		await port.waitForButtons(standaloneTs);
 		broker.holdInput(ORIGIN_KEY, "op-2", "keep-op2-input");
 
 		expect(broker.openDialogs(ORIGIN_KEY, "op-2")).toBe(1);
@@ -158,6 +163,10 @@ describe("approval and dialog turn opRef ownership", () => {
 			true,
 		);
 		expect(await within(op2Approval, 2_000, "op2 approval")).toBe("approved");
+		expect(broker.handleAction({ actionId: approvalActionId("approve", OWNER_DM, standaloneTs), userId: OWNER })).toBe(
+			true,
+		);
+		expect(await within(standalone, 2_000, "standalone approval")).toBe("approved");
 	});
 
 	test("buildHostTools attaches live turnOpRef to approval origins", async () => {

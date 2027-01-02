@@ -183,23 +183,22 @@ describe("lane-land", () => {
 			);
 		});
 
-		test("(r55 F3) a worktree-less lane paused mid-verdict is superseded, not an invalid transition", async () => {
+		test("(r55 F3) a lane paused while the close reads its scope is superseded, not an invalid transition", async () => {
 			const { repo } = repoWithOrigin();
-			let name = "";
-			const h = harness({
-				verify: async (evidence, cwd, baseSha, baseBranch) => {
-					// The owner pauses the lane while git judges the claim: the verdict must end superseded.
-					if (name !== "") h.store.transitionLane(name, "paused", { event: "paused", detail: "owner paused" });
-					return verifyClaim(evidence, cwd, baseSha, baseBranch);
-				},
-			});
+			let pauseName: string | undefined;
+			const pausingGit: GitRunner = async (args) => {
+				// The owner pauses the lane during the close's last git await, after the verdict's own check passed.
+				const name = pauseName;
+				pauseName = undefined;
+				if (name !== undefined) h.store.transitionLane(name, "paused", { event: "paused", detail: "owner paused" });
+				return defaultGit(args);
+			};
+			const h = harness({ changesGit: pausingGit });
 			const started = await h.manager.start({ title: "legacy", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });
 			await h.settle();
-			name = started.name;
-			// An older row without worktree/branch/repo: the close has no `lands` to gate the superseded check on.
-			h.store.patchLane(started.name, undefined, { repo: undefined, worktree: undefined, branch: undefined });
-			const sha = commitIn(started.cwd, "b.txt");
-			expect(await claim(h, started, "b.txt 추가", sha)).toContain("claim superseded by the owner");
+			const sha = commitIn(started.cwd, "a.txt");
+			pauseName = started.name;
+			expect(await claim(h, started, "a.txt 추가", sha)).toContain("claim superseded by the owner");
 			expect(requireLane(h, started.name).status).toBe("paused");
 		});
 

@@ -103,6 +103,7 @@ interface Harness {
 
 interface HarnessOptions {
 	maxLanes?: LaneManagerDeps["maxLanes"];
+	extraDenyCommands?: LaneManagerDeps["extraDenyCommands"];
 	verify?: (e: never, cwd: string, baseSha?: string, baseBranch?: string) => Promise<VerifyResult>;
 	frozen?: () => { since: string; reason: string; by: string } | undefined;
 	/** The manager's channel registry; default: the harness transport's Discord channel. */
@@ -746,6 +747,17 @@ describe("lane start and registry", () => {
 		expect(again).toContain("already open for this request");
 		expect(again).not.toContain(NO_CHECK_NOTE);
 		expect(h.store.listLanes()).toHaveLength(1);
+	});
+
+	test.each([
+		["title", { title: "git reset --hard HEAD~1", brief: "README를 정리해" }],
+		["brief", { title: "readme lane", brief: "git reset --hard HEAD~1" }],
+		["acceptance item", { title: "readme lane", brief: "README를 정리해", acceptance: ["git reset --hard HEAD~1"] }],
+	])("a denied command in the %s is refused and creates no lane", async (_part, args) => {
+		const h = harness({ extraDenyCommands: () => ["git reset --hard*"] });
+		await expect(workStart(h, { ...args, cwd: makeRepo(repos) })).rejects.toThrow("오너 명령 차단 목록");
+		await h.settle();
+		expect(h.store.listLanes()).toHaveLength(0);
 	});
 
 	test("the missing-check warning follows the risk after the floor and keeps the lines before it", async () => {

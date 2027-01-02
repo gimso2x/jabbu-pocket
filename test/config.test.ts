@@ -1200,7 +1200,14 @@ describe("config", () => {
 		});
 
 		test("AC-5: peerHomes ssh target with a tilde home is accepted and carried through", () => {
-			const dashboard = { port: 7331, peerHomes: [{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" }] };
+			const dashboard = {
+				port: 7331,
+				peerHomes: [
+					{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" },
+					{ name: "bot-u", home: "~/jabbu-bot-u", ssh: "ubuntu@10.0.0.5" },
+					{ name: "bot-6", home: "~/jabbu-bot-6", ssh: "::1" },
+				],
+			};
 			expect(load(baseConfig({ dashboard })).dashboard).toEqual(dashboard);
 		});
 
@@ -1223,6 +1230,8 @@ describe("config", () => {
 			[[{ name: "a", home: "/h/a", ssh: "" }], "dashboard.peerHomes.0.ssh"],
 			[[{ name: "a", home: "/h/a", ssh: "-o ProxyJump=x" }], "dashboard.peerHomes.0.ssh"],
 			[[{ name: "a", home: "/h/a", ssh: "a b" }], "dashboard.peerHomes.0.ssh"],
+			[[{ name: "a", home: "/h/a", ssh: "-oProxyCommand=x" }], "dashboard.peerHomes.0.ssh"],
+			[[{ name: "a", home: "/h/a", ssh: "a\0b" }], "dashboard.peerHomes.0.ssh"],
 			["bot-a", "field=dashboard.peerHomes"],
 		])("AC-5: peerHomes %j is a ConfigError naming %s", (peerHomes, field) => {
 			expectInvalid(baseConfig({ dashboard: { port: 7331, peerHomes } }), field);
