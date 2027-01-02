@@ -1,6 +1,7 @@
 import { errorFields } from "../channel/text";
 import type { Logger } from "../log";
 import { shutdownTimeoutMs, testStopStallMs } from "./run-test-hooks";
+import type { PendingTeardown } from "./teardown";
 
 /** What `runDaemon` hands the signal handler: the daemon stop, the log, and the exit-code promise. */
 export interface ShutdownDeps {
@@ -10,6 +11,8 @@ export interface ShutdownDeps {
 	env: Record<string, string | undefined>;
 	/** Resolved with the process exit code once the stop settles. */
 	exited: PromiseWithResolvers<number>;
+	/** Reads in-flight shutdown steps to include in `stop_timeout` / `stop_forced`. */
+	pending?: () => readonly PendingTeardown[];
 	/** Test seam for the process exit; default `process.exit`. */
 	exit?: (code: number) => void;
 }
@@ -30,14 +33,29 @@ export interface ShutdownHandle {
  * with the single-instance lock held. The stop keeps running in the background; the process exit abandons it, as
  * the signal path's force-exit does.
  */
-export async function stopBounded(stop: () => Promise<void>, boundMs: number, log: Logger): Promise<void> {
+function pendingField(pending?: () => readonly PendingTeardown[]): { pending?: readonly PendingTeardown[] } {
+	if (pending === undefined) return {};
+	try {
+		const items = pending();
+		return items.length > 0 ? { pending: items } : {};
+	} catch {
+		return {};
+	}
+}
+
+export async function stopBounded(
+	stop: () => Promise<void>,
+	boundMs: number,
+	log: Logger,
+	pending?: () => readonly PendingTeardown[],
+): Promise<void> {
 	const done = await Promise.race([
 		stop()
 			.catch(() => undefined)
 			.then(() => true),
 		Bun.sleep(boundMs).then(() => false),
 	]);
-	if (!done) log.warn("stop_timeout", { boundMs });
+	if (!done) log.warn("stop_timeout", { boundMs, ...pendingField(pending) });
 }
 
 /**
@@ -49,7 +67,7 @@ export async function stopBounded(stop: () => Promise<void>, boundMs: number, lo
  * restart the daemon under `Restart=on-failure`.
  */
 export function createShutdown(deps: ShutdownDeps): ShutdownHandle {
-	const { stop, log, env, exited } = deps;
+	const { stop, log, env, exited, pending } = deps;
 	const exit = deps.exit ?? ((code) => process.exit(code));
 	const boundMs = shutdownTimeoutMs(env, 60_000);
 	let signals = 0;
@@ -65,13 +83,13 @@ export function createShutdown(deps: ShutdownDeps): ShutdownHandle {
 				log.info("signal_after_stop", { signal });
 				return;
 			}
-			log.warn("stop_forced", { signal });
+			log.warn("stop_forced", { signal, ...pendingField(pending) });
 			exit(1);
 			return;
 		}
 		firstSignal = signal;
 		const timer = setTimeout(() => {
-			log.warn("stop_timeout", { boundMs });
+			log.warn("stop_timeout", { boundMs, ...pendingField(pending) });
 			exit(1);
 		}, boundMs);
 		const stallMs = testStopStallMs(env);

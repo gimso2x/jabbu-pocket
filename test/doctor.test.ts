@@ -95,15 +95,19 @@ describe("doctor", () => {
 		return path;
 	}
 
-	/** Makes the configured omp a stand-in answering `--version`, `models --json` with `models` and `config list --json` with `roles`. */
-	function probedOmp(models: string, roles: string): void {
+	/**
+	 * Makes the configured omp a stand-in answering `--version`, `models --json` with `models`, `config list --json` with
+	 * `roles` and, like the real one, judge-only models only under `--kind judge` (the shell command `judgeCommand`).
+	 */
+	function probedOmp(models: string, roles: string, judgeCommand = `echo '{"models":[]}'`): void {
 		const path = home.config.ompExecutable;
 		writeFileSync(
 			path,
 			`#!/bin/sh
-case "$1" in
+case "$*" in
 --version) echo 'omp 9.9.9' ;;
-models) echo '${models}' ;;
+"models --json --kind judge") ${judgeCommand} ;;
+models*) echo '${models}' ;;
 *) echo '${roles}' ;;
 esac
 `,
@@ -1019,7 +1023,7 @@ esac
 				agyAccounts: { dir: "/tmp/agy", fallbackModel: "old/agy-fb" },
 			};
 			const listed = ["anthropic/claude-opus-5-5", "openrouter/openai/gpt-6-luna:batch"];
-			checkOmpConfigModels(config, listed, warn, "old/judge");
+			checkOmpConfigModels(config, listed, warn);
 			expect(lines).toEqual([
 				"warn config model: old/retired is not among the 2 models omp lists (check lanes.models.low, council.models)",
 				"warn config model: old/fallback is not among the 2 models omp lists (check council.fallbacks.old/retired)",
@@ -1029,10 +1033,9 @@ esac
 				"warn config model: old/preset is not among the 2 models omp lists (check presets.work.model)",
 				"warn config model: anthropic/claude-opus-5-5:bogus is not among the 2 models omp lists (check presets.badSuffix.model)",
 				"warn config model: old/agy-fb is not among the 2 models omp lists (check agyAccounts.fallbackModel)",
-				"warn config model: old/judge is not among the 2 models omp lists (check modelRoles.judge)",
 			]);
 			lines = [];
-			checkOmpConfigModels(config, [], warn, "old/judge");
+			checkOmpConfigModels(config, [], warn);
 			expect(lines).toEqual([]);
 		});
 
@@ -1051,9 +1054,31 @@ esac
 				"warn config model: old/council-model is not among the 1 models omp lists (check council.models)",
 			);
 			expect(out).toContain(
-				"warn config model: old/judge-model is not among the 1 models omp lists (check modelRoles.judge)",
+				"warn config model: old/judge-model is not among the 1 chat or 0 judge models omp lists (check modelRoles.judge)",
 			);
 			expect(await childDoctorLines(" omp judge: ")).toEqual(["ok omp judge: old/judge-model"]);
+		}, 60_000);
+
+		test("omp doctor finds the judge model in the chat list or, for a judge-only model, under --kind judge", async () => {
+			const judgeLines = async (judge: string, judgeCommand: string): Promise<string[]> => {
+				writeOverlay(`modelRoles:\n  judge: ${judge}\n`);
+				probedOmp(
+					'{"models":[{"provider":"anthropic","id":"claude-ok"}]}',
+					'{"modelRoles":{"value":{}}}',
+					judgeCommand,
+				);
+				return childDoctorLines(" config model: ");
+			};
+			const judgeList = `echo '{"models":[{"provider":"own","id":"decider"}]}'`;
+			expect(await judgeLines("own/decider", judgeList)).toEqual([]);
+			expect(await judgeLines("own/typo", judgeList)).toEqual([
+				"warn config model: own/typo is not among the 1 chat or 1 judge models omp lists (check modelRoles.judge)",
+			]);
+			// A chat model is found in the first list: the judge list is not read, so its failure does not show.
+			expect(await judgeLines("anthropic/claude-ok:low", "exit 2")).toEqual([]);
+			expect(await judgeLines("own/decider", "exit 2")).toEqual([
+				"warn config model: own/decider 확인 불가 (judge models: omp models exited 2) (check modelRoles.judge)",
+			]);
 		}, 60_000);
 
 		test("agy doctor checks agy model with effort suffix, warns on missing/unreadable models and fallbackModel", async () => {

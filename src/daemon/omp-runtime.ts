@@ -11,7 +11,7 @@ import type { StandbyRecipe } from "../omp/standby";
 import { writeSystemPromptFile } from "../omp/system-prompt-file";
 import { hostTimezone, localDay } from "../time";
 import { recordSpawnPrompt } from "../turn/cache-miss-cause";
-import { checkOmpConfigModels } from "./doctor-models";
+import { checkOmpConfigModels, checkOmpJudgeModel } from "./doctor-models";
 import { checkOmpEmbeddingCoverage, checkOmpPromptFileSupport, listOmpModels, readOmpDoctorConfig } from "./doctor-omp";
 import { assertOmpRunnable, checkOmpVersion } from "./omp-boot";
 import {
@@ -141,7 +141,15 @@ export const ompRuntime: AgentRuntime = {
 			warn,
 		});
 		if (Array.isArray(models) && models.length > 0) {
-			checkOmpConfigModels(config, models, warn, "model" in judge ? judge.model : undefined);
+			checkOmpConfigModels(config, models, warn);
+			if ("model" in judge) {
+				await checkOmpJudgeModel(
+					judge.model,
+					models,
+					() => listOmpModels(config.ompExecutable, 30_000, config.ompProfile, process.env, "judge"),
+					warn,
+				);
+			}
 		}
 	},
 

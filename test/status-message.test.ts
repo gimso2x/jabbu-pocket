@@ -527,4 +527,26 @@ describe("renderTodoLine", () => {
 			),
 		).toBe("이 대화 컨텍스트: 120k / 200k (60%) · 모델 fake/alpha\n🔁 루프 waiting · 기한 30초");
 	});
+
+	test("renderContextLine shows reviewing advisors (redacted) and paused state, keeping plain/idle unchanged", () => {
+		expect(
+			renderContextLine(
+				state({
+					todos: undefined,
+					reviewingAdvisors: ["security", "xoxb-TEST-0 검토"],
+					paused: true,
+				}),
+			),
+		).toBe(
+			[
+				"이 대화 컨텍스트: 120k / 200k (60%) · 모델 fake/alpha",
+				`🔎 어드바이저 검토 중 · security, ${REDACTED} 검토`,
+				"⏸️ 일시정지 중 (omp /pause)",
+			].join("\n"),
+		);
+		expect(renderContextLine(state({ todos: undefined, reviewingAdvisors: [], paused: false }))).toBe(
+			"이 대화 컨텍스트: 120k / 200k (60%) · 모델 fake/alpha",
+		);
+		expect(renderContextLine("idle")).toBe("이 대화 컨텍스트: 세션 쉬는 중(다음 메시지 때 다시 읽음)");
+	});
 });

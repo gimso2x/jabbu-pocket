@@ -68,8 +68,11 @@ export async function listOmpModels(
 	/** Config `ompProfile`: the bot profile's models and login (`withOmpProfile`). */
 	ompProfile?: string,
 	base: Record<string, string | undefined> = process.env,
+	/** `judge` lists the judge-only models instead (`--kind judge`): omp leaves them out of the default chat list. */
+	kind?: "judge",
 ): Promise<string[] | string> {
-	const probe = await probeOmp(ompExecutable, ["models", "--json"], timeoutMs, ompProfile, base);
+	const args = ["models", "--json", ...(kind === undefined ? [] : ["--kind", kind])];
+	const probe = await probeOmp(ompExecutable, args, timeoutMs, ompProfile, base);
 	if ("failure" in probe) return probe.failure;
 	if (probe.code !== 0) {
 		const first = probe.err

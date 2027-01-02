@@ -866,6 +866,40 @@ describe("omp-driver", () => {
 		expect(await driver.thinkingLevels()).toEqual(["low", "high"]);
 	});
 
+	test("RpcOmpDriver.state() maps omp 19.9.2 paused and reviewing advisors and omits empty/false values", async () => {
+		const peer = new FakeOmpPeer();
+		let extra: Record<string, unknown> = {};
+		peer.replies.set("get_state", () => stateData({ settled: true }, extra));
+		const { driver } = await startPeerDriver(peer);
+
+		extra = {
+			paused: true,
+			advisors: [
+				{ name: "security", status: "running", reviewing: true },
+				{ name: "style", status: "running", reviewing: false },
+				{ name: "   ", status: "running", reviewing: true },
+				{ name: 42, status: "running", reviewing: true },
+				{ name: "  perf  ", status: "running", reviewing: true },
+			],
+		};
+		const active = await driver.state();
+		expect(active.paused).toBe(true);
+		expect(active.reviewingAdvisors).toEqual(["security", "perf"]);
+
+		extra = {
+			paused: false,
+			advisors: [{ name: "security", status: "running", reviewing: false }],
+		};
+		const cleared = await driver.state();
+		expect("paused" in cleared).toBe(false);
+		expect("reviewingAdvisors" in cleared).toBe(false);
+
+		extra = {};
+		const absent = await driver.state();
+		expect("paused" in absent).toBe(false);
+		expect("reviewingAdvisors" in absent).toBe(false);
+	});
+
 	test("an unreadable stdout line during a prompt is logged and skipped; the turn still ends with its own result (#88)", async () => {
 		for (const broken of ["{ this is not json", "null", "[1,2,3]"]) {
 			const { driver, peer, finals, untilFinals, warns, readAll } = await startPeerDriver();

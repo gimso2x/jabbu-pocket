@@ -24,6 +24,7 @@ import {
 import { fatalHandler } from "../src/daemon/run";
 import { createShutdown, stopBounded } from "../src/daemon/shutdown";
 import { renderStatusText } from "../src/daemon/status-render";
+import { type PendingTeardown, TeardownTracker } from "../src/daemon/teardown";
 import { createLogger } from "../src/log";
 import { type BackupResult, runBackup } from "../src/ops/backup";
 import { createAggregatingLogger } from "../src/ops/log-hygiene";
@@ -443,6 +444,7 @@ describe("daemon-shutdown", () => {
 	function harness(
 		stop: () => Promise<void>,
 		env: Record<string, string | undefined> = {},
+		pending?: () => readonly PendingTeardown[],
 	): {
 		handle: (signal: string) => void;
 		stopping: () => boolean;
@@ -463,6 +465,7 @@ describe("daemon-shutdown", () => {
 			log,
 			env,
 			exited,
+			...(pending === undefined ? {} : { pending }),
 			exit: (code) => {
 				exits.push(code);
 				exitDeferred.resolve(code);
@@ -604,6 +607,125 @@ describe("daemon-shutdown", () => {
 				fakeLog(lines),
 			);
 			expect(lines).toHaveLength(0);
+		});
+
+		test("stop_timeout includes pending steps when provided", async () => {
+			const lines: string[] = [];
+			await stopBounded(neverStop, 50, fakeLog(lines), () => [{ label: "adapter.discord.stop", ms: 42 }]);
+			const line = lines.find((entry) => entry.includes("event=stop_timeout boundMs=50"));
+			expect(line).toBeDefined();
+			expect(line).toContain("adapter.discord.stop");
+			expect(line).toContain("42");
+		});
+	});
+
+	describe("TeardownTracker", () => {
+		test("reports pending steps oldest first with clamped monotonic elapsed ms and idempotent disposers", () => {
+			let now = 100;
+			const tracker = new TeardownTracker(() => now);
+			const doneFirst = tracker.track("ipc.stop");
+			now = 125.4;
+			const doneSecond = tracker.track("adapter.discord.stop");
+			now = 210.7;
+			expect(tracker.pending()).toEqual([
+				{ label: "ipc.stop", ms: 111 },
+				{ label: "adapter.discord.stop", ms: 85 },
+			]);
+			// Clamps to 0 if the supplied clock ever moves backward.
+			now = 50;
+			expect(tracker.pending()).toEqual([
+				{ label: "ipc.stop", ms: 0 },
+				{ label: "adapter.discord.stop", ms: 0 },
+			]);
+			now = 300;
+			doneFirst();
+			doneFirst();
+			expect(tracker.pending()).toEqual([{ label: "adapter.discord.stop", ms: 175 }]);
+			doneSecond();
+			expect(tracker.pending()).toEqual([]);
+		});
+
+		test("stop_forced and stop_timeout log pending when non-empty and omit it when empty", async () => {
+			const forced = harness(neverStop, {}, () => [{ label: "drainRunningTurns", ms: 1200 }]);
+			forced.handle("SIGTERM");
+			forced.handle("SIGTERM");
+			expect(await forced.onExit).toBe(1);
+			const forcedLine = forced.lines.find((line) => line.includes("event=stop_forced signal=SIGTERM"));
+			expect(forcedLine).toBeDefined();
+			expect(forcedLine).toContain("drainRunningTurns");
+			expect(forcedLine).toContain("1200");
+
+			const empty = harness(neverStop, {}, () => []);
+			empty.handle("SIGTERM");
+			empty.handle("SIGTERM");
+			expect(await empty.onExit).toBe(1);
+			const emptyLine = empty.lines.find((line) => line.includes("event=stop_forced signal=SIGTERM"));
+			expect(emptyLine).toBeDefined();
+			expect(emptyLine).not.toContain("pending=");
+
+			const timedOut = harness(neverStop, { JABBU_TEST_HOOKS: "1", JABBU_TEST_SHUTDOWN_TIMEOUT_MS: "50" }, () => [
+				{ label: "store.close", ms: 55 },
+			]);
+			timedOut.handle("SIGTERM");
+			expect(await within(timedOut.onExit, 5_000, "stop_timeout exit")).toBe(1);
+			const timeoutLine = timedOut.lines.find((line) => line.includes("event=stop_timeout boundMs=50"));
+			expect(timeoutLine).toBeDefined();
+			expect(timeoutLine).toContain("store.close");
+			expect(timeoutLine).toContain("55");
+
+			const throwing = harness(neverStop, {}, () => {
+				throw new Error("tracker boom");
+			});
+			throwing.handle("SIGTERM");
+			throwing.handle("SIGTERM");
+			expect(await throwing.onExit).toBe(1);
+			expect(throwing.lines.some((line) => line.includes("event=stop_forced signal=SIGTERM"))).toBe(true);
+		});
+
+		test("Daemon.pendingShutdown tracks a hung adapter stop and clears once it settles", async () => {
+			const h = makeHome("jabbu-teardown-");
+			let mono = 1_000;
+			const entered = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const transport = new WaitingDiscordTransport();
+			const baseBinding = discordBinding(transport);
+			const binding: ChannelBinding = {
+				port: baseBinding.port,
+				createAdapter(deps) {
+					const adapter = baseBinding.createAdapter(deps);
+					const origStop = adapter.stop.bind(adapter);
+					adapter.stop = async () => {
+						entered.resolve();
+						await release.promise;
+						await origStop();
+					};
+					return adapter;
+				},
+			};
+			const daemon = testDaemon({
+				config: h.config,
+				channels: [binding],
+				log: createLogger({ sink: () => undefined, clock, redact }),
+				clock,
+				monoNow: () => mono,
+				ompVersion: "omp-test 0",
+				bootId: "teardown-boot",
+				driverFactory: (_o, sessionDir) => new FakeOmpDriver({ sessionDir, store: new FakeSessionStore() }),
+			});
+			try {
+				await daemon.start();
+				expect(daemon.pendingShutdown()).toEqual([]);
+				const stopping = daemon.stop();
+				await entered.promise;
+				mono = 1_450;
+				expect(daemon.pendingShutdown()).toEqual([{ label: "adapter.discord.stop", ms: 450 }]);
+				release.resolve();
+				await stopping;
+				expect(daemon.pendingShutdown()).toEqual([]);
+			} finally {
+				release.resolve();
+				rmSync(h.dir, { recursive: true, force: true });
+			}
 		});
 	});
 });

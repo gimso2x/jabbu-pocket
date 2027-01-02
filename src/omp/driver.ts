@@ -199,6 +199,10 @@ export interface OmpState {
 		condition?: { command: string; until: boolean };
 	};
 	fastModeEnabled?: boolean;
+	/** Process-wide user pause (`get_state.paused`, omp 19.9.2+ `set_paused`); absent when not paused or unsupported. */
+	paused?: boolean;
+	/** Advisors actively reviewing (`get_state.advisors[].reviewing`, omp 19.9.2+); absent when none are reviewing or unsupported. */
+	reviewingAdvisors?: string[];
 }
 
 /** omp runs, or left background work running: ending what waits on it now would cut that work off. */

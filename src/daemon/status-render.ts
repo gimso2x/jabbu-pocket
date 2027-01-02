@@ -82,10 +82,22 @@ function renderLoopLine(state: OmpState | "idle" | "unknown"): string {
 	return parts.join(" · ");
 }
 
+function renderAdvisorLine(state: OmpState | "idle" | "unknown"): string {
+	if (typeof state === "string" || state.reviewingAdvisors === undefined || state.reviewingAdvisors.length === 0)
+		return "";
+	const names = state.reviewingAdvisors.map((name) => cutCodePointSafe(redact(name), TODO_CURRENT_CHARS)).join(", ");
+	return `🔎 어드바이저 검토 중 · ${names}`;
+}
+
+function renderPausedLine(state: OmpState | "idle" | "unknown"): string {
+	if (typeof state === "string" || state.paused !== true) return "";
+	return "⏸️ 일시정지 중 (omp /pause)";
+}
+
 /**
  * First line of a conversation's `!status` / `/status-jabbu`: its context use
- * and model, plus the task-list, goal, and loop lines when the same snapshot carries them. `idle`: no child runs (its
- * state is read at the next message); `unknown`: the child did not answer.
+ * and model, plus the task-list, goal, loop, advisor-review, and paused lines when the same snapshot carries them.
+ * `idle`: no child runs (its state is read at the next message); `unknown`: the child did not answer.
  */
 export function renderContextLine(state: OmpState | "idle" | "unknown"): string {
 	const head = "이 대화 컨텍스트:";
@@ -102,7 +114,13 @@ export function renderContextLine(state: OmpState | "idle" | "unknown"): string 
 			line = `${head} ${kilo(context.tokens)} / ${kilo(context.window)} (${percent}%)${model}`;
 		}
 	}
-	const extra = [renderTodoLine(state), renderGoalLine(state), renderLoopLine(state)].filter((s) => s !== "");
+	const extra = [
+		renderTodoLine(state),
+		renderGoalLine(state),
+		renderLoopLine(state),
+		renderAdvisorLine(state),
+		renderPausedLine(state),
+	].filter((s) => s !== "");
 	return extra.length === 0 ? line : [line, ...extra].join("\n");
 }
 

@@ -1379,4 +1379,113 @@ for await (const chunk of Bun.stdin.stream()) {
 			expect(nulled.loop).toBeUndefined();
 		});
 	});
+
+	describe("omp 19.9.2 get_entries paging, advisor_reviewing_changed, and paused_changed", () => {
+		test("OmpRpcClient.getEntries forwards optional before/limit and omits them when absent", async () => {
+			const peer = new FakeOmpPeer();
+			const client = await startedClient(peer);
+			try {
+				await client.getEntries("e1");
+				await client.getEntries("e1", { before: "e5", limit: 10 });
+				const calls = peer.commands.filter((c) => c.type === "get_entries");
+				expect(calls).toHaveLength(2);
+				expect("before" in (calls[0] ?? {})).toBe(false);
+				expect("limit" in (calls[0] ?? {})).toBe(false);
+				expect(calls[0]).toMatchObject({ type: "get_entries", since: "e1" });
+				expect(calls[1]).toMatchObject({ type: "get_entries", since: "e1", before: "e5", limit: 10 });
+			} finally {
+				await client.stop();
+			}
+		});
+
+		test("RpcOmpDriver.leafId bounds get_entries with limit:1 across cold, warm, and unknown_since reads", async () => {
+			const peer = new FakeOmpPeer();
+			let step = 0;
+			peer.replies.set("get_entries", (command) => {
+				step += 1;
+				if (step === 1) return { data: { entries: [{ id: "e1", type: "message" }], leafId: "e1" } };
+				if (step === 2) return { data: { entries: [{ id: "e2", type: "message" }], leafId: "e2" } };
+				if (step === 3) {
+					expect(command.since).toBe("e2");
+					return { error: "Unknown entries cursor: e2", code: "unknown_since" };
+				}
+				return { data: { entries: [{ id: "x1", type: "message" }], leafId: "x1" } };
+			});
+			const driver = await startedDriver(peer);
+			try {
+				expect(await driver.leafId()).toBe("e1");
+				expect(await driver.leafId()).toBe("e2");
+				expect(await driver.leafId()).toBe("x1");
+				await driver.entriesSince("e1");
+				const calls = peer.commands.filter((c) => c.type === "get_entries");
+				expect(calls).toHaveLength(5);
+				expect("since" in (calls[0] ?? {})).toBe(false);
+				expect(calls[0]).toMatchObject({ limit: 1 });
+				expect(calls[1]).toMatchObject({ since: "e1", limit: 1 });
+				expect(calls[2]).toMatchObject({ since: "e2", limit: 1 });
+				expect("since" in (calls[3] ?? {})).toBe(false);
+				expect(calls[3]).toMatchObject({ limit: 1 });
+				expect(calls[4]).toMatchObject({ since: "e1" });
+				expect("limit" in (calls[4] ?? {})).toBe(false);
+				expect("before" in (calls[4] ?? {})).toBe(false);
+			} finally {
+				await driver.stop();
+			}
+		});
+
+		test("OmpRpcClient delivers advisor_reviewing_changed and paused_changed to onSessionEvent", async () => {
+			const peer = new FakeOmpPeer();
+			const client = await startedClient(peer);
+			const events: unknown[] = [];
+			client.onSessionEvent((event) => events.push(event));
+			try {
+				peer.push({ type: "advisor_reviewing_changed", name: "security", reviewing: true });
+				peer.push({ type: "paused_changed", paused: true });
+				await until(() => events.length === 2, "advisor_reviewing_changed and paused_changed");
+				expect(events).toEqual([
+					{ type: "advisor_reviewing_changed", name: "security", reviewing: true },
+					{ type: "paused_changed", paused: true },
+				]);
+			} finally {
+				await client.stop();
+			}
+		});
+
+		test("RpcOmpDriver and IdleVersion bump idleVersion on advisor_reviewing_changed and paused_changed", async () => {
+			const idle = new IdleVersion();
+			idle.note({ type: "advisor_reviewing_changed", name: "critic", reviewing: true });
+			expect(idle.value).toBe(1);
+			idle.note({ type: "paused_changed", paused: true });
+			expect(idle.value).toBe(2);
+
+			const peer = new FakeOmpPeer();
+			peer.replies.set("get_state", () => ({
+				data: {
+					sessionId: "s-1992",
+					isStreaming: false,
+					isCompacting: false,
+					isSettled: true,
+					queuedMessageCount: 0,
+					messageCount: 0,
+				},
+			}));
+			const driver = await startedDriver(peer);
+			const events: unknown[] = [];
+			driver.onEvent((event) => events.push(event));
+			try {
+				const v0 = (await driver.state()).idleVersion ?? -1;
+				peer.push({ type: "advisor_reviewing_changed", name: "critic", reviewing: true });
+				peer.push({ type: "todo_updated", phases: [] });
+				await until(() => events.length === 1, "todo_updated after advisor_reviewing_changed");
+				expect((await driver.state()).idleVersion).toBe(v0 + 1);
+
+				peer.push({ type: "paused_changed", paused: true });
+				peer.push({ type: "todo_updated", phases: [] });
+				await until(() => events.length === 2, "todo_updated after paused_changed");
+				expect((await driver.state()).idleVersion).toBe(v0 + 2);
+			} finally {
+				await driver.stop();
+			}
+		});
+	});
 });

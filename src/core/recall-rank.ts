@@ -38,22 +38,9 @@ const PARTICLES = [
 // must stay a token. The same >= 2-character remainder guard keeps 2-syllable words
 // (정한/말한/대한) pinned.
 const VERB_ENDINGS = ["한", "된"];
-const STOP_WORDS: Record<string, true> = {
-	그거: true,
-	이거: true,
-	저거: true,
-	뭐: true,
-	좀: true,
-	해줘: true,
-	했던: true,
-	the: true,
-	and: true,
-	for: true,
-	that: true,
-	this: true,
-	with: true,
-	what: true,
-};
+const STOP_WORDS: ReadonlySet<string> = new Set(
+	"그거 이거 저거 뭐 좀 해줘 했던 the and for that this with what".split(" "),
+);
 
 // Words that merely trigger a past reference ("저번에 말한 … 뭐였지") or ask the question, not the topic.
 // Skipped scoring-side only: recallTokens still returns them (pinned by test/recall.test.ts), so a past
@@ -188,9 +175,15 @@ function isSingleHangulNoun(word: string): boolean {
 	return /^[\uAC00-\uD7A3]$/.test(word) && !PARTICLES.includes(word);
 }
 
+/** PARTICLES then VERB_ENDINGS keyed by last character code, in matching order (every ending is one or two BMP characters). */
+const ENDINGS_BY_LAST = Map.groupBy([...PARTICLES, ...VERB_ENDINGS], (ending) => ending.charCodeAt(ending.length - 1));
+
+const SURROGATE = /[\uD800-\uDFFF]/;
+
 /** Lowercased word stream (duplicates kept for BM25 TF), Korean particles stripped, short/stop words removed. */
 function recallTermList(text: string): string[] {
 	const tokens: string[] = [];
+	const astral = SURROGATE.test(text);
 	for (const raw of text.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
 		let word = raw;
 		// Korean stacks particles (에서+부터, 이랑+도): strip repeatedly until none applies or fewer
@@ -198,17 +191,15 @@ function recallTermList(text: string): string[] {
 		// Verb endings (-한/-된) strip in the same loop and guard: "확인한" -> "확인", "정한" stays.
 		// The code-point length is computed once and decremented per strip; tokens over 128 code points are
 		// not natural words, so stripping is skipped to keep huge repeated-Hangul input linear.
-		let len = [...word].length;
-		const findEnding = (w: string, wLen: number): string | undefined =>
-			PARTICLES.find((p) => w.endsWith(p) && wLen - [...p].length >= 2) ??
-			VERB_ENDINGS.find((p) => w.endsWith(p) && wLen - [...p].length >= 2);
-		let ending = len > 128 ? undefined : findEnding(word, len);
-		while (ending !== undefined) {
+		let len = astral ? [...word].length : word.length;
+		while (len > 2 && len <= 128) {
+			const endings = ENDINGS_BY_LAST.get(word.charCodeAt(word.length - 1));
+			const ending = endings?.find((e) => len - e.length >= 2 && word.endsWith(e));
+			if (ending === undefined) break;
 			word = word.slice(0, -ending.length);
-			len -= [...ending].length;
-			ending = findEnding(word, len);
+			len -= ending.length;
 		}
-		if ((len < 2 && !isSingleHangulNoun(word)) || STOP_WORDS[word] === true) continue;
+		if ((len < 2 && !isSingleHangulNoun(word)) || STOP_WORDS.has(word)) continue;
 		tokens.push(word);
 	}
 	return tokens;
@@ -348,15 +339,17 @@ export function scoreRecallCandidates(
 	const entityDf = new Map<string, number>();
 	let totalLen = 0;
 
+	// Only what the query holds can score, so a candidate counts just the query's words and entities.
+	const wanted = new Set(scoringTokens);
 	const docs = candidates.map((candidate) => {
 		const cleaned = clean(candidate.text);
 		const terms = recallTermList(cleaned);
 		totalLen += terms.length;
 		const tf = new Map<string, number>();
-		for (const term of terms) tf.set(term, (tf.get(term) ?? 0) + 1);
+		for (const term of terms) if (wanted.has(term)) tf.set(term, (tf.get(term) ?? 0) + 1);
 		for (const term of tf.keys()) df.set(term, (df.get(term) ?? 0) + 1);
 
-		const entities = new Set(recallEntities(cleaned));
+		const entities = new Set(queryEntities.length === 0 ? [] : recallEntities(cleaned));
 		for (const entity of entities) entityDf.set(entity, (entityDf.get(entity) ?? 0) + 1);
 
 		return { candidate, tf, docLen: terms.length, entities };
