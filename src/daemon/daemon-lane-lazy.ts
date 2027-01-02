@@ -1,5 +1,5 @@
-// The lanes' lander and reviewer are built at first use: they pull a large module graph (git hosts, review) that a home which runs no lanes never needs, so boot's static imports leave it out. `require` builds each on
-// its first read, like `createLaneManager` in `daemon-lanes.ts`.
+// The lanes' lander and reviewer are built at first use. `require` keeps their large module graph (git hosts, review) out
+// of the static imports, like `createLaneManager` in `daemon-lanes.ts`; the daemon has it in memory since boot (`preload-modules.ts`).
 import type { JabbuConfig } from "../config";
 import type * as HostModule from "../lanes/host";
 import type { LaneHostOps } from "../lanes/host";
