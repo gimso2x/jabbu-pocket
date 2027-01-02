@@ -52,7 +52,6 @@ export {
 	approvalActionId,
 	CHOICE_ACTION_PREFIX,
 	choiceActionId,
-	FIELD_LIMIT,
 	parseApprovalActionId,
 	parseApprovalRetryActionId,
 	parseChoiceActionId,

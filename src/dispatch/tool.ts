@@ -4,9 +4,8 @@ import { type FreezeState, frozenMessage } from "../ops/freeze";
 import type { RemoteProbeCache } from "../ops/remote-capacity";
 import type { PromptLanguage } from "../prompt-language";
 import { redact } from "../redact";
-import { type ApprovalDetail, type ApprovalResult, FIELD_LIMIT } from "../safety/approval";
-import { type HandoffFinding, scanHandoffBrief } from "../safety/handoff-risk";
 import type { HostToolDef } from "../safety/host-tools";
+import { refuseOwnerDenied } from "../safety/owner-deny";
 import { headlessFloorsPrompt } from "../safety/prompt";
 import { skillMapNote } from "../safety/prompt-files";
 import type { WorkerPromptInput } from "../store/db-rows";
@@ -35,7 +34,7 @@ export interface DispatchToolDeps {
 	dispatchHosts?: () => Record<string, DispatchHostConfig> | undefined;
 	/** Test seam: remote probe cache override. */
 	probeCache?: RemoteProbeCache;
-	/** Config `hostTools.extraDenyCommands`, read at every call (live on reload); fail-closed ahead of approval cards. */
+	/** Config `hostTools.extraDenyCommands`, read at every call (live on reload): a brief naming one is refused. */
 	extraDenyCommands?: () => readonly string[] | undefined;
 	/** Config `hostTools.extraForbiddenPaths`, read at every call (live on reload); refused as worker cwd/repo. */
 	extraForbiddenPaths?: () => readonly string[] | undefined;
@@ -47,8 +46,6 @@ export interface DispatchToolDeps {
 	frozen?: () => FreezeState | undefined;
 	/** Keeps every prompt a worker took for the dashboard trace's brief preview (`Store.recordWorkerPrompt`); absent → nothing kept. */
 	recordPrompt?: (input: WorkerPromptInput) => void;
-	/** Owner approval card for a high_risk brief (worker or simple); absent → such a brief is refused (`no_approver`). */
-	approve?: (summary: string, detail: ApprovalDetail, signal?: AbortSignal) => Promise<ApprovalResult>;
 	log: {
 		info(event: string, fields?: Record<string, unknown>): void;
 		warn(event: string, fields?: Record<string, unknown>): void;
@@ -70,8 +67,6 @@ export const LONG_WORK_ROUTE =
 /** The arguments `jabbu_dispatch` takes; any other key is refused. */
 const ALLOWED_KEYS: ReadonlySet<string> = new Set(["task", "mode", "name", "host", "cwd"]);
 const NO_WORKER_MESSAGE = "원격 호스트(dispatchHosts)가 없어 simple만 쓸 수 있습니다";
-/** A brief the handoff risk scan found nothing in (or a call with no brief): the result goes out unchanged. */
-const CLEAR_GATE = { suffix: "", approved: false };
 
 /** Why `task` cannot go to a child as one argument (a control character other than tab/newline, or too long); else undefined. */
 function taskTextProblem(task: string): string | undefined {
@@ -84,76 +79,6 @@ function taskTextProblem(task: string): string | undefined {
 	return bytes > MAX_TASK_BYTES
 		? `task가 너무 깁니다(${bytes}바이트, 상한 ${MAX_TASK_BYTES}). 파일로 저장하고 경로를 넘기세요`
 		: undefined;
-}
-
-/**
- * The finding lines that fit the approval card's `실행 내용` whole, in the given order (five at most, always one), and
- * how the rest is named: that goes in the summary, which leads the card and is far from its own limit.
- */
-function cardFindings(findings: readonly HandoffFinding[]): { action: string; omitted: string } {
-	const lines = findings.map((finding) => `L${finding.line} ${finding.rule}: ${redact(finding.excerpt)}`);
-	let shown = 1;
-	while (shown < Math.min(lines.length, 5) && lines.slice(0, shown + 1).join("\n").length <= FIELD_LIMIT) shown++;
-	const rest = findings.slice(shown);
-	const rules = [...new Set(rest.map((finding) => finding.rule))];
-	return {
-		action: lines.slice(0, shown).join("\n"),
-		omitted: rest.length === 0 ? "" : `\n아래 ${shown}건 외 ${rest.length}건 더 있음 (${rules.join(", ")})`,
-	};
-}
-
-/**
- * Handoff risk scan of a brief about to go to a worker or an `omp -p` run. clear/advisory pass (advisory adds a
- * result line); high_risk passes only on an `approved` owner card (no `approve` → refused as `no_approver`), anything
- * else throws before a worker is touched. `afterApproval` runs once a card came back approved (the freeze re-check).
- */
-export async function gateHandoff(
-	deps: Pick<DispatchToolDeps, "originKey" | "approve" | "log" | "extraDenyCommands"> & { afterApproval?: () => void },
-	text: string,
-	signal: AbortSignal,
-	target?: string,
-): Promise<{ suffix: string; approved: boolean }> {
-	const denyGlobs = deps.extraDenyCommands?.();
-	const scan = scanHandoffBrief(text, denyGlobs !== undefined && denyGlobs.length > 0 ? { denyGlobs } : {});
-	const origin = deps.originKey;
-	if (scan.ownerDenied !== undefined && scan.ownerDenied.length > 0) {
-		deps.log.warn("dispatch_owner_deny_blocked", { origin, patterns: scan.ownerDenied });
-		throw new Error(
-			`오너 명령 차단 목록(${scan.ownerDenied.join(", ")})에 걸려 실행할 수 없습니다(승인 카드로도 우회할 수 없습니다). 지시문에서 해당 명령을 빼고 다시 시도하세요`,
-		);
-	}
-	if (scan.verdict === "clear") return CLEAR_GATE;
-	if (scan.verdict === "advisory") {
-		const rules = [...new Set(scan.findings.map((finding) => finding.rule))];
-		deps.log.info("dispatch_risk_advisory", { origin, rules });
-		return { suffix: `\n위험 검사: advisory (${rules.join(", ")})`, approved: false };
-	}
-	const high = scan.findings.filter((finding) => finding.severity === "high_risk");
-	const rest = scan.findings.filter((finding) => finding.severity !== "high_risk");
-	const rules = [...new Set([...high.map((finding) => finding.rule), ...(scan.truncated ? ["truncated"] : [])])];
-	deps.log.warn("dispatch_risk_high", { origin, rules });
-	const cleanTarget = target?.trim();
-	const impact =
-		cleanTarget === undefined || cleanTarget === ""
-			? "승인하면 이 지시문이 사람 없이 워커에서 실행됩니다"
-			: `실행 대상: ${redact(cleanTarget)}\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다`;
-	const { action, omitted } = cardFindings([...high, ...rest]);
-	const detail: ApprovalDetail = { action, impact };
-	const headline = scan.truncated
-		? "워커 위임 지시문이 64KiB를 넘어 끝까지 검사하지 못했습니다"
-		: "워커 위임 지시문에 고위험 명령이 있습니다";
-	const summary = `${headline}${omitted}`;
-	const answer = deps.approve === undefined ? "no_approver" : await deps.approve(summary, detail, signal);
-	if (answer === "approved") {
-		deps.afterApproval?.();
-		deps.log.info("dispatch_risk_approved", { origin, rules });
-		return { suffix: `\n위험 검사: high_risk 승인됨 (${rules.join(", ")})`, approved: true };
-	}
-	const outcome = typeof answer === "object" ? "replied" : answer;
-	deps.log.warn("dispatch_risk_refused", { origin, outcome });
-	throw new Error(
-		`위험 검사에서 막혔습니다(${outcome}): ${rules.join(", ")}. 지시문에서 해당 명령을 빼거나 금지 문장으로 바꾸고 다시 시도하세요`,
-	);
 }
 
 const HOST_PARAM_DESCRIPTION = "원격 실행 대상(config dispatchHosts 키) 또는 local(simple을 로컬에 고정)";
@@ -212,26 +137,12 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 	};
 	return workerOn ? tool : { ...tool, description: SIMPLE_ONLY_DESCRIPTION, parameters: SIMPLE_ONLY_PARAMETERS };
 
-	/** Throws when the bot is frozen: checked on entry and again after an owner card, which can outlast a freeze. */
+	/** Throws when the bot is frozen. */
 	function refuseIfFrozen(): void {
 		const frozen = deps.frozen?.();
 		if (frozen === undefined) return;
 		deps.log.warn("dispatch_refused_frozen", { origin: deps.originKey });
 		throw new Error(frozenMessage(frozen));
-	}
-
-	/**
-	 * The one gate every work-sending branch passes: the handoff risk scan of its brief (no brief → nothing to scan).
-	 * Only a high_risk brief asks the owner; a peer bot having written in the thread asks nothing more (owner, 11-09).
-	 */
-	function gateWork(
-		text: string | undefined,
-		signal: AbortSignal,
-		target?: string,
-	): Promise<{ suffix: string; approved: boolean }> {
-		return text === undefined || text === ""
-			? Promise.resolve(CLEAR_GATE)
-			: gateHandoff({ ...deps, afterApproval: refuseIfFrozen }, text, signal, target);
 	}
 
 	async function executeDispatch(params: Record<string, unknown>, signal: AbortSignal): Promise<string> {
@@ -260,7 +171,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		if (!workerOn && mode === "worker") throw new Error(NO_WORKER_MESSAGE);
 		const hosts = deps.dispatchHosts?.();
 		const hostEntry = host !== undefined && Object.hasOwn(hosts ?? {}, host) ? hosts?.[host] : undefined;
-		// The brief's risk scan never sees the cwd: a worker opened in a secrets directory is refused here, before any process.
+		// The deny list never sees the cwd: a worker opened in a secrets directory is refused here, before any process.
 		const extraForbidden = deps.extraForbiddenPaths?.();
 		const cwdProblem =
 			givenCwd === undefined
@@ -273,6 +184,7 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		if (task !== undefined) {
 			const problem = taskTextProblem(task);
 			if (problem !== undefined) throw new Error(problem);
+			refuseOwnerDenied(deps, task);
 		}
 		if (host !== undefined) {
 			return sshOmpDispatch({
@@ -290,21 +202,12 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 				...(deps.run === undefined ? {} : { run: deps.run }),
 				...(deps.recordPrompt === undefined ? {} : { recordPrompt: deps.recordPrompt }),
 				...(deps.offload?.now === undefined ? {} : { now: deps.offload.now }),
-				gateWork,
 				log: deps.log,
 			});
 		}
 
 		if (task === undefined || task === "") throw new Error("task is required");
 		const pool = deps.dispatchPool?.();
-		const canOffload =
-			rawHost !== "local" &&
-			pool?.simpleOffload === true &&
-			Object.values(hosts ?? {}).some((entry) => entry.pool?.enabled === true);
-		const simpleTarget = canOffload
-			? `simple (로컬 또는 오프로드 풀, ${deps.workspaceDir})`
-			: `simple (로컬, ${deps.workspaceDir})`;
-		const gate = await gateWork(task, signal, simpleTarget);
 		const secrets = join(deps.homeDir, "secrets");
 		const result = await runSimpleWithOffload(
 			{
@@ -339,6 +242,6 @@ export function buildDispatchTool(deps: DispatchToolDeps): HostToolDef {
 		const code = result.code ?? "없음"; // a timeout carries its own suffix; any other non-zero end is a failure
 		const reason = result.timedOut ? "" : (result.failure?.slice(`종료 코드 ${code}: `.length) ?? "");
 		const failed = result.ok || result.timedOut ? "" : `\n\n[실패: omp -p exit ${code} — 위 출력은 일부일 수 있음]`;
-		return redact(result.output) + failed + (reason === "" ? "" : `\n사유: ${reason}`) + gate.suffix;
+		return redact(result.output) + failed + (reason === "" ? "" : `\n사유: ${reason}`);
 	}
 }

@@ -2,20 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DiscordChannel } from "../src/discord/channel";
 import { checkRemoteStart } from "../src/dispatch/remote-preflight";
 import { runSimpleWithOffload } from "../src/dispatch/simple-remote";
-import { buildDispatchTool, gateHandoff } from "../src/dispatch/tool";
+import { buildDispatchTool } from "../src/dispatch/tool";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { createHostHealthCache } from "../src/ops/host-health";
 import { createRemoteProbeCache } from "../src/ops/remote-capacity";
-import { ApprovalBroker, type ApprovalDetail, approvalActionId } from "../src/safety/approval";
-import { scanHandoffBrief } from "../src/safety/handoff-risk";
-import { openStore } from "../src/store/db";
-import { ManualTimers } from "./helpers/approval-timers";
-import { hasButtons, OWNER, OWNER_DM, WaitingDiscordTransport } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
-import { within } from "./helpers/within";
 
 const silent = { info() {}, warn() {} };
 const signal = new AbortController().signal;
@@ -124,92 +116,4 @@ test('host: "auto" is an unknown host like any other name', async () => {
 	await expect(tool.execute({ host: "auto", name: "w", task: "t" }, { signal })).rejects.toThrow(
 		"알 수 없는 호스트: auto (등록된 호스트: box)",
 	);
-});
-
-describe("the approval card of a brief with many findings", () => {
-	const HIGH = [
-		"git reset --hard HEAD~1",
-		"git push --force origin feature/x",
-		"rm -rf /var/lib/x",
-		"systemctl stop nginx",
-		"DROP TABLE users;",
-		"mkfs.ext4 /dev/sdb1",
-		"git branch -D old",
-	];
-
-	class CardTransport extends WaitingDiscordTransport {
-		readonly shown = Promise.withResolvers<{ id: string; text: string }>();
-		override async editMessage(args: Parameters<WaitingDiscordTransport["editMessage"]>[0]): Promise<void> {
-			await super.editMessage(args);
-			if (args.components !== undefined && hasButtons(args.components))
-				this.shown.resolve({ id: args.messageId, text: args.content ?? "" });
-		}
-	}
-
-	async function cardOf(brief: string, target?: string): Promise<{ summary: string; detail: ApprovalDetail }> {
-		let card: { summary: string; detail: ApprovalDetail } | undefined;
-		const approve = async (summary: string, detail: ApprovalDetail) => {
-			card = { summary, detail };
-			return "approved" as const;
-		};
-		await gateHandoff({ originKey: "o", approve, log: silent }, brief, signal, target);
-		if (card === undefined) throw new Error("no card");
-		return card;
-	}
-
-	/** Every finding is either a whole line of the card or counted, by rule, in its summary. */
-	async function expectAccounted(brief: string): Promise<number> {
-		const { summary, detail } = await cardOf(brief);
-		const findings = scanHandoffBrief(brief).findings;
-		const ordered = [
-			...findings.filter((finding) => finding.severity === "high_risk"),
-			...findings.filter((finding) => finding.severity !== "high_risk"),
-		].map((finding) => ({ rule: finding.rule, line: `L${finding.line} ${finding.rule}: ${finding.excerpt}` }));
-		const lines = (detail.action ?? "").split("\n");
-		expect(lines).toEqual(ordered.slice(0, lines.length).map((finding) => finding.line));
-		expect((detail.action ?? "").length).toBeLessThanOrEqual(400);
-		const omitted = ordered.slice(lines.length);
-		const note = /외 (\d+)건 더 있음 \(([^)]*)\)/.exec(summary);
-		expect(Number(note?.[1] ?? 0)).toBe(omitted.length);
-		expect(note?.[2]?.split(", ") ?? []).toEqual([...new Set(omitted.map((finding) => finding.rule))]);
-		return omitted.length;
-	}
-
-	test("what does not fit is counted and named, high-risk findings first", async () => {
-		expect(await expectAccounted(["git push --force 금지", ...HIGH].join("\n"))).toBeGreaterThan(0);
-		const { detail } = await cardOf(["git push --force 금지", ...HIGH].join("\n"));
-		expect(detail.action).not.toContain("금지");
-	});
-
-	test("long excerpts: a line the card would cut is counted instead", async () => {
-		expect(await expectAccounted(HIGH.map((command) => `${command} ${"설명 ".repeat(80)}`).join("\n"))).toBe(5);
-	});
-
-	test("a brief whose findings all fit keeps the plain summary", async () => {
-		const { summary, detail } = await cardOf("git reset --hard\nsystemctl stop nginx");
-		expect(summary).toBe("워커 위임 지시문에 고위험 명령이 있습니다");
-		expect(detail.action).toBe("L1 git_reset_hard: git reset --hard\nL2 service_control: systemctl stop nginx");
-	});
-
-	test("the posted card still shows the count when every field is at its limit", async () => {
-		const transport = new CardTransport();
-		const store = openStore({ path: join(home, "jabbu.db"), clock: { now: () => 1_000 }, redact: (text) => text });
-		const broker = new ApprovalBroker({
-			timezone: "Asia/Seoul",
-			channels: registryOf(new DiscordChannel(transport, { ownerUserId: OWNER })),
-			ownerUserId: OWNER,
-			log: { debug() {}, error() {}, ...silent },
-			store,
-			clock: { now: () => 1_000 },
-			timers: new ManualTimers(),
-		});
-		const brief = HIGH.map((command) => `${command} ${"설명 ".repeat(80)}`).join("\n");
-		const { summary, detail } = await cardOf(brief, `worker box/${"긴".repeat(3000)}`);
-		const answer = broker.ask(OWNER_DM, summary, { detail });
-		const { id, text } = await within(transport.shown.promise, 5000, "the card");
-		expect(text).toContain("외 5건 더 있음 (rm_rf_absolute, service_control, sql_destructive, disk_destructive");
-		broker.handleAction({ actionId: approvalActionId("approve", OWNER_DM, id), userId: OWNER });
-		expect(await answer).toBe("approved");
-		store.close();
-	});
 });

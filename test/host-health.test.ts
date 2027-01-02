@@ -328,7 +328,6 @@ describe("remote start preflight", () => {
 			signal: new AbortController().signal,
 			...(over.botOmpProfile === undefined ? {} : { botOmpProfile: over.botOmpProfile }),
 			run,
-			gateWork: async () => ({ suffix: "" }),
 			log: { info() {}, warn() {} },
 		});
 

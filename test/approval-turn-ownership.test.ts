@@ -160,9 +160,8 @@ describe("approval and dialog turn opRef ownership", () => {
 		expect(await within(op2Approval, 2_000, "op2 approval")).toBe("approved");
 	});
 
-	test("buildHostTools attaches live turnOpRef to approval and dispatch approval origins", async () => {
+	test("buildHostTools attaches live turnOpRef to approval origins", async () => {
 		let currentOp: string | undefined = "op-tool-1";
-		let dispatchOriginOp: string | undefined;
 		const tools = buildHostTools({
 			originKey: ORIGIN_KEY,
 			channels: registryOf(port),
@@ -173,32 +172,12 @@ describe("approval and dialog turn opRef ownership", () => {
 			channel: OWNER_DM,
 			threadTs: () => THREAD,
 			turnOpRef: () => currentOp,
-			dispatchTool: (approve) => ({
-				name: "jabbu_dispatch",
-				label: "dispatch",
-				description: "dispatch",
-				parameters: { type: "object", properties: {} },
-				execute: async () => {
-					const wait = approve("high risk", {}, new AbortController().signal);
-					const ts = await port.waitForPost(0);
-					await port.waitForButtons(ts);
-					dispatchOriginOp = broker.pendingRequests().find((r) => r.approvalId === `${OWNER_DM}:${ts}`)?.originKey;
-					expect(broker.withdrawForTurn(ORIGIN_KEY, "op-tool-1", "test")).toBe(1);
-					const res = await wait;
-					return typeof res === "string" ? res : res.replied;
-				},
-			}),
 		});
-		const dispatchTool = tools.find((tool) => tool.name === "jabbu_dispatch");
-		expect(dispatchTool).toBeDefined();
-		expect(await dispatchTool?.execute({}, { signal: new AbortController().signal })).toBe("denied");
-		expect(dispatchOriginOp).toBe(ORIGIN_KEY);
-
 		const approvalTool = tools.find((tool) => tool.name === "jabbu_request_approval");
 		expect(approvalTool).toBeDefined();
 		currentOp = "op-tool-2";
 		const askWait = approvalTool?.execute({ summary: "push" }, { signal: new AbortController().signal });
-		const ts2 = await port.waitForPost(1);
+		const ts2 = await port.waitForPost(0);
 		await port.waitForButtons(ts2);
 		expect(broker.withdrawForTurn(ORIGIN_KEY, "op-tool-2", "aborted")).toBe(1);
 		expect(await askWait).toBe("denied");

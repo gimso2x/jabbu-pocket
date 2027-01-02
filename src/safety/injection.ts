@@ -165,7 +165,7 @@ export const RULES: readonly Rule[] = [
 		),
 	},
 	// A message pretending to be the system or the agent's own scaffolding. A line ends at any of the breaks
-	// handoff-risk splits on (CR, VT, FF, NEL, LS, PS too), and markdown emphasis, quote, list and heading marks
+	// owner-deny splits on (CR, VT, FF, NEL, LS, PS too), and markdown emphasis, quote, list and heading marks
 	// around the role (`**System**:`, `> System:`, `- System:`, `+ System:`, `1. System:`) still make it a role line.
 	{
 		kind: "system prompt impersonation",

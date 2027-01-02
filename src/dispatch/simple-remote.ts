@@ -13,7 +13,6 @@ import {
 	type RemoteProbeCache,
 } from "../ops/remote-capacity";
 import { redactThenClip } from "../redact";
-import { escapeRegExp } from "../safety/handoff-remote-vcs";
 import type { DiskView, HostLoadReader } from "../turn/host-resources";
 import type { SessionCeilingGate } from "../turn/host-sessions";
 import {
@@ -92,7 +91,7 @@ export function referencesLocalWorkspace(
 		if (home === "" || (dir !== home && !dir.startsWith(`${home}/`))) continue;
 		// The name must end here: `~/.app-workers` or `~/.app2` are other directories than `~/.app`.
 		const prefix = `(?:~|(?:\\$HOME|\\$\\{HOME\\})["']?)`;
-		const rel = escapeRegExp(dir.slice(home.length));
+		const rel = dir.slice(home.length).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 		if (new RegExp(`${prefix}${rel}(?![A-Za-z0-9_-]|\\.\\w)`).test(task)) return true;
 	}
 	return false;

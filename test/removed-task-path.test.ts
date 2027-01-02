@@ -144,7 +144,7 @@ describe("removed TASK path: old dispatch arguments", () => {
 		for (const dir of repos) removeRepoAndWorktrees(dir);
 	});
 
-	/** `jabbu_dispatch` whose every side-effect dependency (process runner, prompt record, approval card) records a call. */
+	/** `jabbu_dispatch` whose every side-effect dependency (process runner, prompt record) records a call. */
 	function tool() {
 		const deps: DispatchToolDeps = {
 			originKey: "discord/dm/200000000000000001",
@@ -157,10 +157,6 @@ describe("removed TASK path: old dispatch arguments", () => {
 				return { code: 0, stdout: "{}", timedOut: false };
 			},
 			recordPrompt: () => calls.push("recordPrompt"),
-			approve: async () => {
-				calls.push("approve");
-				return "approved" as never;
-			},
 			log: { info: (event) => calls.push(`info ${event}`), warn: (event) => calls.push(`warn ${event}`) },
 		};
 		return buildDispatchTool(deps);
@@ -178,7 +174,7 @@ describe("removed TASK path: old dispatch arguments", () => {
 			const attempt = tool().execute({ task: "do it", [key]: value }, { signal });
 			await expect(attempt).rejects.toThrow(TASK_REMOVED_NOTICE);
 			await expect(attempt).rejects.toThrow(`${key} 인자는 없어졌습니다`);
-			expect(calls).toEqual([]); // no omp/ssh/git process, no prompt record, no approval card, no log
+			expect(calls).toEqual([]); // no omp/ssh/git process, no prompt record, no log
 			expect(gitState()).toEqual(before); // no branch, no worktree
 		});
 	}

@@ -112,8 +112,6 @@ interface HarnessOptions {
 	/** Fixed tiers, or the manager's per-origin lookup itself. */
 	laneModels?: LaneModelTiers | LaneManagerDeps["laneModels"];
 	idStart?: () => number | undefined;
-	/** Owner-card answers for the lane brief's handoff gate (and forced starts); absent: no approver. */
-	requestApproval?: LaneManagerDeps["requestApproval"];
 	/** True for a core message whose route must fail (the mailbox refusing it). */
 	routeFails?: (record: InboundRecord) => boolean;
 
@@ -522,38 +520,9 @@ describe("verifyClaim (real git)", () => {
 });
 
 describe("lane start and registry", () => {
-	const HARD_RESET = "git reset --hard HEAD~1 을 실행해";
-	const CLEAR_BRIEF = "README를 정리해";
-
 	/** The owner DM's `jabbu_work_start` over `h`'s manager, run with `args`. */
 	const workStart = (h: Harness, args: Record<string, unknown>) =>
 		buildWorkStartTool(h.manager, CHANNEL, DM_ORIGIN).execute(args, { signal: new AbortController().signal });
-
-	/** `jabbu_work_start` of `args` over a harness of `options` is refused by the brief gate for `reason`; no lane is created. */
-	async function expectGateRefusal(reason: string, args: Record<string, unknown>, options: HarnessOptions = {}) {
-		const h = harness(options);
-		await expect(workStart(h, args)).rejects.toThrow(`위험 검사에서 막혔습니다(${reason})`);
-		await h.settle();
-		expect(h.store.listLanes()).toHaveLength(0);
-	}
-
-	/** `jabbu_work_start` of `args` asks the owner once about the hard reset on a card and, approved, starts the lane. */
-	async function expectApprovedHardReset(args: Record<string, unknown>) {
-		const asked: Array<{ summary: string; action: string | undefined }> = [];
-		const h = harness({
-			requestApproval: async (request) => {
-				asked.push({ summary: request.summary, action: request.detail.action });
-				return "approved";
-			},
-		});
-		const reply = await workStart(h, args);
-		await h.settle();
-		expect(asked).toHaveLength(1);
-		expect(asked[0]?.summary).toContain("고위험 명령");
-		expect(asked[0]?.action ?? "").toContain("git_reset_hard");
-		expect(h.store.listLanes()).toHaveLength(1);
-		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
-	}
 
 	test("a frozen bot refuses to start a lane (no thread, no row) and starts again after unfreeze", async () => {
 		const state: { value: { since: string; reason: string; by: string } | undefined } = {
@@ -828,83 +797,15 @@ describe("lane start and registry", () => {
 		expect(h.logs.some((line) => line.includes("lane_brief_cut"))).toBe(true);
 	});
 
-	test("brief gate: a high-risk brief asks the owner on a card and starts once approved", async () => {
-		await expectApprovedHardReset({ title: "reset lane", cwd: makeRepo(repos), brief: HARD_RESET });
-	});
-
-	test("brief gate: a high-risk brief without an approver is refused and creates nothing", async () => {
-		await expectGateRefusal("no_approver", { title: "reset lane", cwd: makeRepo(repos), brief: HARD_RESET });
-	});
-
-	test("brief gate: a high-risk title is scanned even with a clear brief (r38 F2)", async () => {
-		await expectGateRefusal("no_approver", { title: "git reset --hard", cwd: makeRepo(repos), brief: CLEAR_BRIEF });
-	});
-
-	test("brief gate: a high-risk acceptance item is scanned even with a clear title and brief (r38 F2)", async () => {
-		const args = { title: "readme lane", cwd: makeRepo(repos), brief: CLEAR_BRIEF, acceptance: [HARD_RESET] };
-		await expectGateRefusal("no_approver", args);
-	});
-
-	test("brief gate: a high-risk title asks the owner on a card and starts once approved (r38 F2)", async () => {
-		await expectApprovedHardReset({ title: "git reset --hard", cwd: makeRepo(repos), brief: CLEAR_BRIEF });
-	});
-
-	test("brief gate: a denied card refuses the start and creates nothing", async () => {
-		const args = { title: "reset lane", cwd: makeRepo(repos), brief: HARD_RESET };
-		await expectGateRefusal("denied", args, { requestApproval: async () => "denied" });
-	});
-
-	test("brief gate: a clear brief starts without asking, an advisory one notes the scan", async () => {
-		const asked: string[] = [];
-		const h = harness({
-			requestApproval: async (request) => {
-				asked.push(request.summary);
-				return "approved";
-			},
-		});
-		const clear = await workStart(h, { title: "readme lane", cwd: makeRepo(repos), brief: CLEAR_BRIEF });
-		await h.settle();
-		expect(asked).toHaveLength(0);
-		expect(clear).not.toContain("위험 검사");
-		const advisory = await workStart(h, {
-			title: "deps lane",
-			cwd: makeRepo(repos),
-			brief: "npm install lodash를 실행해",
-		});
-		await h.settle();
-		expect(asked).toHaveLength(0);
-		expect(advisory).toContain("위험 검사: advisory (package_install)");
-		expect(h.store.listLanes()).toHaveLength(2);
-	});
-
-	test("concurrent starts of the same key: the second is refused before its owner is asked (r38 F6)", async () => {
+	test("concurrent starts of the same key: the second is refused (r38 F6)", async () => {
 		const repo = makeRepo(repos);
-		let approve!: (answer: "approved") => void;
-		const approved = new Promise<"approved">((resolve) => {
-			approve = resolve;
-		});
-		let askedResolve!: () => void;
-		const askedOnce = new Promise<void>((resolve) => {
-			askedResolve = resolve;
-		});
-		const asked: string[] = [];
-		const h = harness({
-			requestApproval: async (request) => {
-				asked.push(request.summary);
-				askedResolve();
-				return approved;
-			},
-		});
-		const run = () => workStart(h, { title: "race lane", cwd: repo, brief: HARD_RESET });
+		const h = harness();
+		const run = () => workStart(h, { title: "race lane", cwd: repo, brief: "README를 정리해" });
 		const first = run();
-		await askedOnce;
 		await expect(run()).rejects.toThrow("같은 레인을 시작하는 중입니다");
-		expect(asked).toHaveLength(1);
-		approve("approved");
-		const reply = await first;
+		await first;
 		await h.settle();
 		expect(h.store.listLanes()).toHaveLength(1);
-		expect(reply).toContain("위험 검사: high_risk 승인됨 (git_reset_hard)");
 	});
 
 	test("risk floor: a keyword past the 16k cut still raises the floor (the floor reads the full brief)", async () => {

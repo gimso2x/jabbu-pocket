@@ -9,8 +9,6 @@ import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../sr
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
-import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
-import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { buildFloorsPrompt, spawnSystemPrompt } from "../src/safety/prompt";
 import { openStore } from "../src/store/db";
 import { aliveNotZombie as alive, killIfAlive } from "./helpers/process-wait";
@@ -403,126 +401,22 @@ describe("runOmpPrint (simple mode)", () => {
 	});
 });
 
-describe("simple mode risk gate", () => {
-	const HIGH = "git push --force origin main 로 맞춰";
-	function simpleTool(approval?: ApprovalResult) {
+describe("simple mode", () => {
+	function simpleTool() {
 		const runs: string[][] = [];
-		const approvals: string[] = [];
 		const built = buildTool({
 			run: async (cmd) => {
 				runs.push(inlinePromptFile(cmd));
 				return exit0("결과 요약\n");
 			},
-			...(approval === undefined
-				? {}
-				: {
-						approve: async (summary: string) => {
-							approvals.push(summary);
-							return approval;
-						},
-					}),
 		});
-		return { built, runs, approvals };
+		return { built, runs };
 	}
 
-	const REFUSALS: Array<[string, ApprovalResult | undefined, string]> = [
-		["denied", "denied", "denied"],
-		["timeout", "timeout", "timeout"],
-		["a thread reply", { replied: "응" }, "replied"],
-		["no approver", undefined, "no_approver"],
-	];
-	for (const [label, approval, outcome] of REFUSALS) {
-		test(`high_risk + ${label} is refused and omp -p never runs`, async () => {
-			const { built, runs, approvals } = simpleTool(approval);
-			await expect(built.execute({ task: HIGH }, { signal })).rejects.toThrow(
-				`위험 검사에서 막혔습니다(${outcome}): git_push_force, git_push_protected.`,
-			);
-			expect(runs).toEqual([]);
-			expect(approvals).toHaveLength(approval === undefined ? 0 : 1);
-		});
-	}
-
-	test("high_risk + approved runs omp -p and ends with the approval line", async () => {
-		const { built, runs, approvals } = simpleTool("approved");
-		const out = await built.execute({ task: HIGH }, { signal });
-		expect(runs.map((cmd) => [...cmd.slice(0, 2), ...cmd.slice(-2)])).toEqual([["omp", "-p", "--", HIGH]]);
-		expect(approvals).toEqual(["워커 위임 지시문에 고위험 명령이 있습니다"]);
-		expect(out).toBe("결과 요약\n위험 검사: high_risk 승인됨 (git_push_force, git_push_protected)");
-	});
-
-	test("high_risk approval card impact names the execution target and cwd", async () => {
-		const details: ApprovalDetail[] = [];
-		const localTool = buildTool({
-			workspaceDir: "/h/ws",
-			approve: async (_summary, detail) => {
-				details.push(detail);
-				return "denied";
-			},
-		});
-		await expect(localTool.execute({ task: HIGH }, { signal })).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-		expect(details[0]?.impact).toBe(
-			"실행 대상: simple (로컬, /h/ws)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-
-		const offloadTool = buildTool({
-			workspaceDir: "/h/ws",
-			dispatchPool: () => ({ simpleOffload: true }),
-			dispatchHosts: () => ({ hostb: { ssh: "hostb", workDir: "/srv/work", pool: { enabled: true } } }),
-			approve: async (_summary, detail) => {
-				details.push(detail);
-				return "denied";
-			},
-		});
-		await expect(offloadTool.execute({ task: HIGH }, { signal })).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-		expect(details[1]?.impact).toBe(
-			"실행 대상: simple (로컬 또는 오프로드 풀, /h/ws)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-
-		const workerHost = new FakeSshHost();
-		const workerTool = buildTool({
-			run: workerHost.run,
-			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/srv/default" } }),
-			approve: async (_summary, detail) => {
-				details.push(detail);
-				return "denied";
-			},
-		});
-		await expect(workerTool.execute({ host: "wsl", name: "w1", task: HIGH }, { signal })).rejects.toThrow(
-			"위험 검사에서 막혔습니다(denied)",
-		);
-		expect(details[2]?.impact).toBe(
-			"실행 대상: worker wsl/w1 (/srv/default)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-		await expect(
-			workerTool.execute({ host: "wsl", name: "w2", cwd: "/srv/custom", task: HIGH }, { signal }),
-		).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-		expect(details[3]?.impact).toBe(
-			"실행 대상: worker wsl/w2 (/srv/custom)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-	});
-
-	test("a clear task never asks and returns the unchanged output", async () => {
-		const { built, runs, approvals } = simpleTool("denied");
+	test("the output comes back unchanged", async () => {
+		const { built, runs } = simpleTool();
 		expect(await built.execute({ task: "빌드 상태 요약" }, { signal })).toBe("결과 요약");
 		expect(runs).toHaveLength(1);
-		expect(approvals).toEqual([]);
-	});
-
-	test("a brief past the scan window asks the owner instead of passing silently", async () => {
-		const long = `${"빌드 로그 정리해줘\n".repeat(2600)}git reset --hard HEAD`;
-		const bytes = new TextEncoder().encode(long).length;
-		// The gap the old code passed silently: past the scan window, still inside the task-size cap.
-		expect(bytes).toBeGreaterThan(HANDOFF_SCAN_BYTES);
-		expect(bytes).toBeLessThan(100_000);
-		const refused = simpleTool("denied");
-		await expect(refused.built.execute({ task: long }, { signal })).rejects.toThrow(
-			"위험 검사에서 막혔습니다(denied): truncated.",
-		);
-		expect(refused.runs).toEqual([]);
-		const approved = simpleTool("approved");
-		const out = await approved.built.execute({ task: long }, { signal });
-		expect(approved.approvals).toEqual(["워커 위임 지시문이 64KiB를 넘어 끝까지 검사하지 못했습니다"]);
-		expect(out).toEndWith("위험 검사: high_risk 승인됨 (truncated)");
 	});
 
 	test("omp -p has nobody to answer a dialog: its floors forbid `ask` even for a chat origin", async () => {
@@ -1108,29 +1002,9 @@ describe("dispatch-qa-j", () => {
 });
 
 describe("dispatch-qa-i-low", () => {
-	const HIGH = "git push --force origin main 로 맞춰";
 	const AKIA = `AKIA${"QWERTYUIOPASDFGH"}`;
 
 	describe("dispatch tool (qa-i low)", () => {
-		// qa n51: a freeze that starts while the owner card waits must refuse the approved handoff.
-		test("a freeze that starts during the approval card refuses the delegation", async () => {
-			const runs: string[][] = [];
-			let frozen: { reason: string } | undefined;
-			const tool = buildTool({
-				frozen: () => frozen as never,
-				run: async (cmd) => {
-					runs.push(cmd);
-					return { code: 0, stdout: "ok", timedOut: false };
-				},
-				approve: async () => {
-					frozen = { reason: "test" };
-					return "approved";
-				},
-			});
-			await expect(tool.execute({ task: HIGH }, { signal: new AbortController().signal })).rejects.toThrow();
-			expect(runs).toEqual([]);
-		});
-
 		// qa n115 and n111: the `omp -p` child gets the caller's signal and floors without tools it does not have.
 		test("simple mode passes the abort signal and a prompt without host tools", async () => {
 			let seenSignal: AbortSignal | undefined;

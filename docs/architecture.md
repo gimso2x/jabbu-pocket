@@ -46,7 +46,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 사람 → 채널 | 설정한 오너 한 명의 사용자 ID | 다른 사용자의 글·버튼·파일. 피어 봇(`channels.discord.peerBots`)의 글은 받되 명령·끼어들기로 치지 않고 도구를 줄인다 | `src/core/normalize.ts`(`isOwner`), `src/discord/adapter.ts`, `src/daemon/daemon-host-tools.ts`(`peerTouched`) |
 | 채널 → 데몬 | 어댑터 계약(`ChannelAdapter`·`ChannelPort`)이 정규화한 행 | 인용·전달·첨부 속 글(울타리·경고를 붙여 지시로 읽지 않게 한다), 같은 메시지 id의 재전송 | `src/core/normalize.ts`(`wrapQuoted`), `src/safety/injection.ts`, `src/store/db.ts`(`recordInbound`) |
 | 데몬 → omp 자식 | 공개 stdio RPC 프레임 | omp 내부 구현(import 안 함). 자식은 데몬과 같은 유닉스 사용자라 OS 권한으로 격리되지 않는다 | `src/omp/rpc-client.ts`, `src/omp/env.ts`(`buildChildEnv`: 자식 환경에서 예약 접두 변수 제거), `src/safety/prompt.ts`(바닥글) |
-| omp 자식 → 데몬 | 호스트 도구 호출(`HostToolDef`)뿐 | 도구 인자(비밀 경로·위험 명령·피어가 건드린 대화). 되돌릴 수 없는 일은 승인 카드로 오너에게 돌린다 | `src/safety/host-tools.ts`, `src/safety/approval.ts`, `src/safety/forbidden-paths.ts` |
+| omp 자식 → 데몬 | 호스트 도구 호출(`HostToolDef`)뿐 | 도구 인자(비밀 경로·오너가 차단한 명령·피어가 건드린 대화). 되돌릴 수 없는 일은 승인 카드로 오너에게 돌린다 | `src/safety/host-tools.ts`, `src/safety/approval.ts`, `src/safety/forbidden-paths.ts` |
 | agy 자식 → 데몬(로컬 MCP) | `127.0.0.1` + origin별 1회용 Bearer 토큰 | 비-루프백 `Host`, cross-site 요청, 도구 인자(`hostToolsFor` 가드 그대로 통과) | `src/daemon/host-mcp-server.ts`, `src/safety/host-guard.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖 HTTP, 허용 안 한 `Host`, 웹 쓰기 요청 | `src/daemon/ipc.ts`, `src/safety/host-guard.ts` |
 | 데몬 → 릴리즈 원격 | 설치 체크아웃의 `origin`(`jb update`가 받는 곳) | 태그 이름(`vX.Y.Z`만 알린다). 알림은 알리기만 하고 설치는 오너가 버튼을 눌러야 한다(I8: 오너 아닌 클릭은 어댑터와 싱크가 거절). `releaseNotice: false`면 묻지 않는다 | `src/daemon/daemon-release-notice.ts`, `src/ops/release-notice.ts` |

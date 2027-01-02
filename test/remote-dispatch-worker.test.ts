@@ -150,7 +150,6 @@ const dispatch = (task: string | undefined, over: { cwd?: string; entry?: Partia
 		signal: new AbortController().signal,
 		run,
 		recordPrompt: (input) => recorded.push(input.text),
-		gateWork: async () => ({ suffix: "" }),
 		log: { info() {}, warn() {} },
 	});
 
