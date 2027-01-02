@@ -5,6 +5,16 @@ export function columnsOf(db: Database, table: string): string[] {
 	return (db.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((column) => column.name);
 }
 
+/** True when `table` lacks at least one declared column (read-only `PRAGMA table_info` check). */
+export function hasMissingColumns(
+	db: Database,
+	table: string,
+	columns: ReadonlyArray<readonly [string, string]>,
+): boolean {
+	const existing = new Set(columnsOf(db, table));
+	return columns.some(([column]) => !existing.has(column));
+}
+
 /** Adds the `[name, declaration]` columns an older `table` lacks. */
 export function addMissingColumns(
 	db: Database,

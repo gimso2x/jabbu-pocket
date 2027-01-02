@@ -23,7 +23,8 @@ export function migrateSchema(db: Database): void {
 	db.run(FOLLOWUPS_DUE_INDEX_DDL);
 	addMissingColumns(db, "board_posts", BOARD_POSTS.declared);
 	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15, ...DROPPED_AT_21]);
-	db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
+	if (db.query("SELECT 1 FROM inbound WHERE thread_ref IS NULL LIMIT 1").get() !== null)
+		db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
 	db.run(INBOUND_THREAD_INDEX_DDL);
 	migrateInbound(db);
 	rebuildWithoutStatus(db, "approvals", "replied", () => db.run(APPROVALS_DDL));

@@ -1555,6 +1555,7 @@ export class Store {
 
 	/** Inflight rows left by a dead process back to pending, for re-delivery: the boot recovery, and the daemon sweep. */
 	recoverInflight(): number {
+		if (!this.deliveries.has({ state: "inflight" })) return 0;
 		const again = { state: "pending", redelivered: true, nextAt: this.clock.now() } as const;
 		return this.deliveries.update({ state: "inflight" }, again);
 	}
