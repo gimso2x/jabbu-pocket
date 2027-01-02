@@ -101,6 +101,7 @@ import {
 import { runtimeHasHostTools } from "./runtime";
 import { daemonSessionLeaseChecker } from "./session-lease-check";
 import { renderContextLine, renderStatusText } from "./status-render";
+import { type PendingTeardown, TeardownTracker } from "./teardown";
 
 type AdapterDropEvent = "adapter_start_failed" | "adapter_detached";
 /** Wires store, origin router, channel adapters, unix socket and timers; owns recovery on start and graceful stop. */
@@ -131,6 +132,7 @@ export class Daemon {
 	#sweepingNow = false; // a tick that finds a sweep running is shed, never queued
 	#stopped = false;
 	#stopPromise: Promise<void> | undefined; // the in-flight shutdown; a re-entering stop() awaits it instead of returning
+	readonly #teardown: TeardownTracker;
 	#heartbeat: SweepHeartbeatWriter | undefined;
 	#bootBackup: BootBackupStep | undefined;
 	#phase: NonNullable<StatusReport["phase"]> = "starting";
@@ -266,6 +268,11 @@ export class Daemon {
 		});
 		this.#log = watchRepeatedFailures(this.#ctx, options.log);
 		this.#frozen = createFreezeProbe(options.config.homeDir);
+		this.#teardown = new TeardownTracker(options.monoNow);
+	}
+	/** In-flight shutdown steps and their elapsed monotonic time, oldest first. */
+	pendingShutdown(): PendingTeardown[] {
+		return this.#teardown.pending();
 	}
 	peerTouched(originKey: string): boolean {
 		return peerTouched(this.#ctx, originKey);
@@ -1086,50 +1093,72 @@ export class Daemon {
 				recordError(error);
 			}
 		};
-		const step = async (run: () => unknown): Promise<void> => {
+		const step = async (label: string, run: () => unknown): Promise<void> => {
+			const done = this.#teardown.track(label);
 			try {
 				await run();
 			} catch (error) {
 				recordError(error);
+			} finally {
+				done();
 			}
 		};
-		const settleAll = async (tasks: readonly (() => unknown)[]): Promise<void> => {
-			await Promise.allSettled(tasks.map((run) => step(run)));
+		const settleAll = async (tasks: readonly (readonly [string, () => unknown])[]): Promise<void> => {
+			await Promise.allSettled(tasks.map(([label, run]) => step(label, run)));
 		};
 		this.#bootBackup?.terminate();
 		clearInterval(this.#timer);
-		const standbyClosed = step(() => this.#options.standby?.close()); // from now on none is started; awaited below
-		const ompNoticesClosed = step(() => this.#options.ompNotices?.close()); // stops a running omp check
+		const standbyClosed =
+			this.#options.standby === undefined ? undefined : step("standby.close", () => this.#options.standby?.close()); // from now on none is started; awaited below
+		const ompNoticesClosed =
+			this.#options.ompNotices === undefined
+				? undefined
+				: step("ompNotices.close", () => this.#options.ompNotices?.close()); // stops a running omp check
 		try {
-			await settleAll([() => this.#ipc?.stop(), () => this.#hostMcp?.stop()]);
+			await settleAll([
+				...(this.#ipc === undefined ? [] : ([["ipc.stop", () => this.#ipc?.stop()]] as const)),
+				...(this.#hostMcp === undefined ? [] : ([["hostMcp.stop", () => this.#hostMcp?.stop()]] as const)),
+			]);
 			runSync(() => this.#lanesValue?.stop());
 			runSync(() => this.#heartbeat?.slo?.close());
 			runSync(() => this.#heartbeat?.stop());
 			this.#heartbeat = undefined;
 			runSync(() => installProcessAudit(undefined));
 			runSync(() => this.#secret?.stop());
-			await step(() => this.#boundedIdle(this.#secret?.idle() ?? Promise.resolve(), "stop_secret_timeout"));
-			await settleAll([...this.#adapters.values()].map((adapter) => () => adapter.stop()));
-			await step(() => this.#pumping);
-			await step(() => this.#boundedIdle(this.#sweeping, "stop_sweep_timeout"));
-			await step(() => this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout"));
-			await step(() => this.#monitors?.idle());
-			await step(() => this.#drainRunningTurns());
-			await step(() => this.#morningBrief.idle());
-			await step(() => this.#releaseNotice.idle());
-			await step(() => this.#quota.idle());
+			if (this.#secret !== undefined)
+				await step("secret.idle", () =>
+					this.#boundedIdle(this.#secret?.idle() ?? Promise.resolve(), "stop_secret_timeout"),
+				);
+			await settleAll(
+				[...this.#adapters.entries()].map(([name, adapter]) => [`adapter.${name}.stop`, () => adapter.stop()] as const),
+			);
+			await step("pumping", () => this.#pumping);
+			await step("sweeping", () => this.#boundedIdle(this.#sweeping, "stop_sweep_timeout"));
+			await step("bgSweeps", () =>
+				this.#boundedIdle(Promise.allSettled(this.#bgSweeps.values()), "stop_sweep_timeout"),
+			);
+			if (this.#monitors !== undefined) await step("monitors.idle", () => this.#monitors?.idle());
+			await step("drainRunningTurns", () => this.#drainRunningTurns());
+			await step("morningBrief.idle", () => this.#morningBrief.idle());
+			await step("releaseNotice.idle", () => this.#releaseNotice.idle());
+			await step("quota.idle", () => this.#quota.idle());
 		} finally {
 			await standbyClosed;
 			await ompNoticesClosed;
+			const doneRouter = this.#teardown.track("router.close");
 			try {
 				await this.#router?.close();
 			} catch (error) {
 				recordError(error);
 			} finally {
+				doneRouter();
+				const doneStore = this.#teardown.track("store.close");
 				try {
 					this.#store?.close();
 				} catch (error) {
 					recordError(error);
+				} finally {
+					doneStore();
 				}
 			}
 		}

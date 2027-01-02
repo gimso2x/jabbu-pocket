@@ -10,6 +10,7 @@ import type { Logger } from "../log";
 import { scanForInjection } from "../safety/injection";
 import { isInside } from "../safety/inside";
 import { findExistingInboundFile, removeStaleInboundTmp } from "./attachment-scope";
+import { isTruncatedPdf, pdfNeedsPassword } from "./pdf";
 import { errorText, oneLine } from "./text";
 import { MAX_SCANNED_TEXT_BYTES, sniffedText } from "./text-sniff";
 
@@ -342,6 +343,7 @@ export async function saveInboundAttachment(input: {
 	const isMedia = mime.startsWith("audio/") || mime.startsWith("video/");
 	const maxBytes = isImage ? MAX_INBOUND_IMAGE_BYTES : MAX_INBOUND_DOC_BYTES;
 	const ext = attachmentExtension(file.name, mime);
+	const isPdf = mime === "application/pdf" || ext === "pdf";
 	const isHtml = mime === "text/html" || mime === "application/xhtml+xml" || ["html", "htm", "xhtml"].includes(ext);
 	// The destination is derived from the file identity: a redelivered copy — same message or another one — is
 	// reused from disk (newest first, bounded scan; the copy keeps its mtime, so the 24h sweep still expires it).
@@ -372,9 +374,37 @@ export async function saveInboundAttachment(input: {
 			return note;
 		}
 	};
-	if (await fileExists(found)) return await flagged();
+	// Truncated or open-password PDFs fail on every later turn; reject and remove them at intake time.
+	const validatePdf = async (path: string): Promise<string | undefined> => {
+		if (!isPdf) return undefined;
+		try {
+			if ((await stat(path)).size > MAX_INBOUND_DOC_BYTES) return undefined;
+			const bytes = await readFile(path);
+			if (isTruncatedPdf(bytes)) {
+				log.warn("attachment_pdf_invalid", { ...where, name, reason: "truncated" });
+				await rm(path, { force: true }).catch(() => undefined);
+				return `[첨부 실패: ${name} — 잘리거나 손상된 PDF(헤더 또는 %%EOF 누락)]`;
+			}
+			if (pdfNeedsPassword(bytes)) {
+				log.warn("attachment_pdf_invalid", { ...where, name, reason: "password_protected" });
+				await rm(path, { force: true }).catch(() => undefined);
+				return `[첨부 실패: ${name} — 암호가 걸린 PDF(열기 암호 필요)]`;
+			}
+			return undefined;
+		} catch (err) {
+			log.warn("attachment_pdf_check_failed", { ...where, name, error: errorText(err) });
+			return undefined;
+		}
+	};
+	if (await fileExists(found)) {
+		const pdfFailure = await validatePdf(found);
+		if (pdfFailure !== undefined) return pdfFailure;
+		return await flagged();
+	}
 	try {
 		await input.download({ url, destPath: dest, maxBytes, requireImageMagic: isImage, allowHtml: isHtml });
+		const pdfFailure = await validatePdf(dest);
+		if (pdfFailure !== undefined) return pdfFailure;
 		log.info("attachment_saved", { ...where, path: dest });
 		return await flagged();
 	} catch (err) {
