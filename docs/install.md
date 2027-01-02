@@ -298,7 +298,7 @@ jb doctor
 - `omp runtime`: `omp --version`이 `omp/<버전>`을 내는지(데몬이 omp를 띄우기 전마다 하는 검사와 같음).
 - `omp prompt file`: `omp --help`의 `--append-system-prompt` 줄이 파일 지원을 말하지 않으면 경고합니다. jabbu는 시스템 프롬프트를 파일 경로로 넘기므로, 파일을 못 읽는 옛 omp는 경로 글자를 프롬프트로 씁니다.
 - `omp models`: 봇이 omp에 주는 환경으로 `omp models --json`을 돌려 `available=0`이면 실패합니다. 로그인도 API 키도 없으면 모든 턴이 `No default model selected`로 실패하고 대화창에 `[turn failed] omp_no_model …`이 갑니다. config에 `model`이 있으면 목록에 있는지도 봅니다(없으면 `omp model` 줄 실패).
-- `omp judge`: omp의 `modelRoles.judge`가 정해져 있으면 `ok omp judge: <모델>`, 비어 있으면 경고, 읽지 못하면 `warn omp judge: 확인 불가 (<사유>)`입니다.
+- `omp judge`: omp의 `modelRoles.judge`가 정해져 있으면 `ok omp judge: <모델>`, 비어 있으면 경고, 읽지 못하면 `warn omp judge: 확인 불가 (<사유>)`입니다. 그 모델이 채팅 모델 목록에도 판정 전용 목록(`omp models --json --kind judge`)에도 없으면 `warn config model`로 알립니다.
 - 토큰 파일 0600과 `discord users/@me`·`discord gateway/bot` 호출을 확인해 `ok discord …`로 보입니다(데몬이 떠 있으면 하트비트의 `discord gateway` 줄도 함께, 데몬 `daemon_ready` 로그에도 discord 상태).
 - 백업 번들 존재·나이(36시간). `jabbu.db`가 아직 없는 첫 설치는 `warn backup bundle: stamp=missing …`이며 종료 코드에 안 들어가고, 서비스를 띄우면 데몬이 첫 백업을 만들어 `ok`가 됩니다. `jabbu.db`는 데몬이 처음 뜰 때 만들어지므로 그 전의 `jb backup`은 `db_missing`으로 실패합니다.
 - config에 `dispatchHosts`가 있으면 호스트마다 `ssh -o BatchMode=yes -o ConnectTimeout=5 <ssh> true` → `ok dispatch host <이름>: ssh <별칭>` 또는 `fail dispatch host <이름>: <ssh stderr 첫 줄> (warning only)`(꺼 둔 호스트일 수 있어 종료 코드는 그대로). `ssh-omp` 호스트는 다음 줄로 `ssh-omp runtime on <이름>` 점검도 같은 규칙으로 냅니다.
