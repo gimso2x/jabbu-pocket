@@ -16,12 +16,20 @@ import { dirname, join } from "node:path";
 import { describeSessionHead } from "../src/core/sessions";
 import { readWrites } from "../src/dashboard/edit-overlap";
 import { iterJsonlRecords, readBrief, readJsonlRecords } from "../src/dashboard/trace-transcript";
+import { realProcessRunner } from "../src/dispatch/omp";
+import {
+	readRemoteLastAssistant,
+	SESSION_TAIL_STDOUT_CAP,
+	SESSION_TAIL_TIMEOUT_MS,
+} from "../src/dispatch/remote-session-tail";
+import { type SshOmpRow, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
 import {
 	iterJsonlRecords as iterJsonlRecordsFromJsonl,
 	readJsonlRecordsCounted,
 	readJsonlRecords as readJsonlRecordsFromJsonl,
 	readTailJsonlRecords,
 } from "../src/omp/jsonl";
+import type { RunProcessOptions } from "../src/omp/process-runner-types";
 import { healSessionModelFile, newestSessionFile } from "../src/omp/session-heal";
 import { LINE_GATE_MIN_BYTES, rawNeedle, skipsLine } from "../src/omp/session-line-gate";
 import {
@@ -53,8 +61,18 @@ describe("session-tail", () => {
 		return path;
 	}
 
-	describe("AC-2: the last assistant answer of a session file", () => {
-		test("a 1.5MB assistant line is read whole", () => {
+	/** The remote reader run against this machine: the fake ssh runs the stdin program with the local `python3 -`. */
+	async function viaPython(path: string) {
+		const seen: Array<{ cmd: string[]; opts: RunProcessOptions }> = [];
+		const found = await readRemoteLastAssistant("wsl", path, async (cmd, opts) => {
+			seen.push({ cmd, opts });
+			return realProcessRunner(["python3", "-"], { stdin: opts.stdin, stdoutCap: opts.stdoutCap, timeoutMs: 30_000 });
+		});
+		return { found, seen };
+	}
+
+	describe("AC-2: the last assistant answer of a session file, local and remote alike", () => {
+		test("a 1.5MB assistant line: the local reader and the python3 program give the same answer", async () => {
 			const thinking = "생각".repeat(375_000); // 1.5M characters, multi-byte across chunk edges
 			const path = sessionFile("big.jsonl", [
 				user("시작"),
@@ -64,24 +82,90 @@ describe("session-tail", () => {
 				JSON.stringify({ type: "custom", data: "tail" }),
 			]);
 			const local = readLastAssistant(path);
+			const { found: remote } = await viaPython(path);
 			expect(local).toBeDefined();
+			expect(remote).toEqual(local);
 			expect(lastAnswerText(local as NonNullable<typeof local>)).toBe("두 안이 있습니다.\nA로 할까요?");
 		});
 
-		test("a file under 4MB keeps its first line: the only assistant there is found", () => {
+		test("a file under 4MB keeps its first line: the only assistant there is found by both readers", async () => {
 			const filler = Array.from({ length: 3_000 }, (_, i) => user(`줄 ${i} ${"x".repeat(200)}`));
 			const path = sessionFile("first.jsonl", [assistant("처음 답이 질문입니까?"), ...filler]);
 			const local = readLastAssistant(path);
+			const { found: remote } = await viaPython(path);
 			expect(local?.message.content).toEqual([{ type: "text", text: "처음 답이 질문입니까?" }]);
+			expect(remote).toEqual(local);
 		});
 
-		test("no assistant within the byte cap is none", () => {
+		test("no assistant within the byte cap is none for both readers", async () => {
 			const filler = user("y".repeat(1_000_000));
 			const path = sessionFile("none.jsonl", [
 				assistant("너무 앞"),
 				...Array(Math.ceil(SESSION_TAIL_MAX_BYTES / 1_000_000) + 1).fill(filler),
 			]);
 			expect(readLastAssistant(path)).toBeUndefined();
+			expect((await viaPython(path)).found).toBeUndefined();
+		});
+
+		test("the remote read passes the path on stdin only, with a 5MB stdout cap and a 20s timeout", async () => {
+			const path = sessionFile("it's a $(path).jsonl", [assistant("끝났나요?")]);
+			const { found, seen } = await viaPython(path);
+			expect(found?.message.content).toEqual([{ type: "text", text: "끝났나요?" }]);
+			expect(seen).toHaveLength(1);
+			const [{ cmd, opts }] = seen as [(typeof seen)[0]];
+			expect(cmd).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", "wsl", "'python3'", "'-'"]);
+			expect(cmd.join(" ")).not.toContain("jsonl");
+			expect(opts.stdin).toContain("def main():");
+			expect(opts.stdin).not.toContain(path);
+			expect(opts.stdoutCap).toBe(SESSION_TAIL_STDOUT_CAP);
+			expect(opts.stdoutCap).toBe(5_000_000);
+			expect(opts.timeoutMs).toBe(SESSION_TAIL_TIMEOUT_MS);
+			expect(opts.timeoutMs).toBe(20_000);
+		});
+
+		test("a failed remote read throws: ssh exit, timeout, or the program's own error", async () => {
+			await expect(
+				readRemoteLastAssistant("wsl", "/x.jsonl", async () => ({
+					code: 255,
+					stdout: "",
+					stderr: "no route",
+					timedOut: false,
+				})),
+			).rejects.toThrow("no route");
+			await expect(
+				readRemoteLastAssistant("wsl", "/x.jsonl", async () => ({ code: null, stdout: "", timedOut: true })),
+			).rejects.toThrow("timed out");
+			await expect(viaPython(join(dir, "missing.jsonl"))).rejects.toThrow("No such file");
+		});
+
+		test("a reader error never carries a path: the remote home stays on the host (r74 F4)", async () => {
+			const missing = join(dir, "missing.jsonl");
+			let thrown: unknown;
+			try {
+				await viaPython(missing);
+			} catch (error) {
+				thrown = error;
+			}
+			expect(thrown).toBeInstanceOf(Error);
+			const message = (thrown as Error).message;
+			expect(message).toContain("No such file");
+			expect(message).not.toContain(missing);
+			expect(message).not.toContain(dir);
+		});
+	});
+
+	describe("ssh-omp status: the agent's session path", () => {
+		const list = (latest: string) =>
+			sshOmpRuntime<SshOmpRow>(() => ({
+				sshTarget: "h",
+				run: async () => ({ code: 0, stdout: `inactive\nyes\n${latest}\n`, timedOut: false }),
+			})).status({ agent: "t-1", worktree: "/w", workerModel: null });
+
+		test("an absolute .jsonl path comes back; anything else is left out", async () => {
+			expect(await list("/s/a.jsonl")).toEqual({ ok: true, status: "idle", sessionPath: "/s/a.jsonl" });
+			for (const bad of ["", "rel.jsonl", "/s/a.txt"]) {
+				expect(await list(bad)).toEqual({ ok: true, status: "idle" });
+			}
 		});
 	});
 });

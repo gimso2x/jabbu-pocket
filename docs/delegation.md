@@ -1,26 +1,53 @@
 # 작업 위임
 [← 사용 설명서](guide.md)
 
-긴 일이나 여러 단계 구현(다른 저장소 포함)은 **작업 레인**으로 합니다(host tool `jabbu_work_start` 또는 채팅 첫 줄 `작업:`, [작업 레인](#작업-레인)). `jabbu_dispatch`는 한 번에 끝나는 일용입니다.
+긴 일이나 여러 단계 구현(다른 저장소 포함)은 **작업 레인**으로 합니다(host tool `jabbu_work_start` 또는 채팅 첫 줄 `작업:`, [작업 레인](#작업-레인)). `jabbu_dispatch`는 한 번에 끝나는 `simple` 일과 원격 호스트의 자유 형식 worker용입니다.
 
-> TASK 위임은 없어졌습니다. 옛 TASK 카드의 버튼과 옛 `tasks` CLI 명령은 제거 안내만 답하고(CLI는 종료 코드 2) 아무것도 실행하지 않습니다. `jabbu_dispatch`의 TASK 등록 인자·`enqueueOnFull`·`force`는 레인 안내와 함께 거부됩니다. 옛 DB 행(`tasks`·`task_transitions`·`task_queue`·`task_queue_state`)은 지우지도 읽지도 않고 그대로 두며, 끝나지 않은 TASK 행이 있으면 기동 때 `task_rows_retained` 경고를 한 번 남깁니다.
+> TASK 위임은 없어졌습니다. 옛 TASK 카드의 버튼과 옛 `tasks` CLI 명령은 제거 안내만 답하고(CLI는 종료 코드 2) 아무것도 실행하지 않습니다. `jabbu_dispatch`의 TASK 등록 인자·`enqueueOnFull`·`force`는 레인 안내와 함께 거부되고, `host: "auto"`는 등록되지 않은 호스트 이름과 똑같이 `알 수 없는 호스트: auto (등록된 호스트: …)` 오류입니다. 옛 DB 행(`tasks`·`task_transitions`·`task_queue`·`task_queue_state`)은 지우지도 읽지도 않고 그대로 두며, 끝나지 않은 TASK 행이 있으면 기동 때 `task_rows_retained` 경고를 한 번 남깁니다.
 
 ## `jabbu_dispatch`
-채팅 세션의 host tool `jabbu_dispatch(task, mode?)`(레인·모니터 세션엔 없음). 이 호스트에서 `omp -p`를 한 번 실행하고 최종 출력만 반환합니다(10분 상한, 출력 8천자). 시킨 대화의 모델·thinking(`!model`·프리셋)으로 돕니다(agy 모델을 쓰는 대화는 omp 기본 모델).
+채팅 세션의 host tool `jabbu_dispatch(task, mode?, name?, host?, cwd?)`(레인·모니터 세션엔 없음). `host`는 `ssh-omp` 호스트가 설정됐을 때 `dispatchHosts` 키 또는 `local`입니다.
 
-- `mode`는 생략하거나 `simple`입니다. `mode: "worker"`는 `worker 실행 방식은 없습니다. …` 오류이고, 그 밖의 인자는 `알 수 없는 인자입니다: …` 오류입니다.
-- 없어진 인자(TASK 등록 인자·`enqueueOnFull`·`force`)는 레인 안내와 함께 거부됩니다. 긴 구현은 [작업 레인](#작업-레인)으로 갑니다.
+- `mode`는 `simple`·`worker` 둘입니다. `mode=simple`(기본): `omp -p` 한 번, 최종 출력만 반환(10분 상한, 출력 8천자). 시킨 대화의 모델·thinking(`!model`·프리셋)으로 돌고 원격으로 넘겨도 같습니다(agy 모델을 쓰는 대화는 omp 기본 모델). `mode`를 생략해도 `name`·`cwd`가 있으면 worker로 보고, 명시한 `mode=simple`에 `name`·`cwd`·`host`(`local` 제외)를 같이 주면 오류입니다.
+- `mode=worker`: 원격 호스트의 자유 형식 omp 에이전트입니다. 로컬 worker는 없으므로 `host`가 꼭 필요합니다(없으면 오류). 답은 채팅에 가지 않고 알림만 올라옵니다.
+  - 시작: `host`+`name`+`task`(`cwd`는 선택). 같은 `name`에 `task`를 다시 보내면 후속 지시, `task` 없이 `host`+`name`만 주면 최근 출력 조회입니다(호스트에 없는 이름이면 `그런 worker가 없습니다`).
+  - 후속 지시에 `cwd`를 주면 호스트에서 worker의 실제 디렉터리와 견줍니다. 같은 곳이면(`~/…`·심볼릭 링크 표기 포함) 전달하고, 다르면 지시를 보내지 않고 실제 디렉터리를 알려 줍니다. 다른 디렉터리에서 일하려면 새 `name`으로 시작합니다.
+  - 시작이 실패하면 이번 시작이 만든 폴더와 지시만 지웁니다. 같은 `name`으로 다시 시작해도 실패한 지시는 실행되지 않고, 이미 있던 worker의 폴더와 대기 지시는 그대로입니다.
+  - 지시를 보내다 ssh가 끊기거나 시간이 초과되면(시작·후속 모두) 실패로 답하지 않습니다. `지시가 닿았는지 확인하지 못했습니다`와 함께 이미 실행됐을 수 있다고 알리고 보낸 지시로 기록합니다. 그 `host`+`name`에는 `task` 없이 조회해 답을 받기 전까지 새 지시를 보내지 않습니다. 조회는 그 지시가 닿았는지와 실행 중·대기 중·끝남을 최근 출력 앞에 적으니, 보고 나서 다시 보낼지 정합니다(아래 '조회의 답'). 후속 지시가 대기열에 들어간 것까지 확인된 뒤 끊겼으면 전처럼 `전달은 했지만 작업 시작이 확인되지 않았습니다`이고 다음 지시를 막지 않습니다. 이 표시는 데몬 메모리에만 있어 재시작하면 사라집니다. 원격 스크립트가 스스로 낸 실패와 원격 셸에 닿기 전의 연결·인증 거절은 실행되지 않은 것이 확실하므로 `시작 실패`·`전달 실패`입니다.
+  - 조회의 답: 지시마다 고유한 이름의 기록을 대기열에 넣기 전에 worker 폴더에 남기고, 기록을 남기지 못하면 지시도 넣지 않고 실패로 답합니다. 전송이 중간에 끊겨 지시가 일부만 닿았으면(보낸 바이트 수와 저장된 바이트 수가 다르면) 기록도 남기지 않고 버리니, 잘린 지시는 실행되지 않습니다. 조회는 이 기록으로 끊긴 지시를 가립니다.
+    - `그쪽에 닿았고 …`: 대기열에 들어갔습니다. 다시 보내지 않습니다.
+    - `그쪽에 닿지 않았습니다`·`그런 worker가 없습니다`: 대기열에 들어가지 않았습니다. 보내던 스크립트가 호스트에 아직 남아 있어도 이 답이 나온 뒤에는 그 지시를 넣지 못하니 다시 보내도 됩니다.
+    - `닿았는지 이번에도 확인하지 못했습니다`: worker 폴더에 쓸 수 없거나 같은 이름의 시작이 겹쳐 가릴 수 없습니다. 이미 실행됐거나 곧 실행될 수 있으니 출력과 작업 결과를 먼저 봅니다. 이름이 계속 막히지 않도록 이 답 뒤에는 새 지시를 받습니다.
+  - 시작하면 도구 결과에 접수 모양이 실립니다.
+  - 죽거나 실패한 실행: 실행기는 새 지시를 시작하기 전에 앞 지시의 답을 지웁니다. omp가 0이 아닌 코드로 끝나면 남은 글이나 오류 글 뒤의 마지막 줄에 `(비정상 종료: 종료 코드 N)`을 적어 저장합니다(조회가 답의 끝 4,000자만 보여도 이 줄은 남습니다). 유닛이 완전히 멈췄는데(`inactive`·`failed`) 답이 없으면 조회는 `답을 남기지 못하고 끝났습니다.`를 먼저 적고, 세션 기록의 마지막 글이 있으면 `마지막으로 남은 글(앞 지시의 글일 수 있습니다):`로 표시해 붙입니다. 끊긴 지시를 조회할 때는 위 '조회의 답'을 따릅니다.
+- `host`(예: `host=wsl`·`host=local`): `dispatchHosts` 호스트에서 ssh로 띄웁니다. `runtime`은 `"ssh-omp"`(원격 `omp`)뿐이고 생략하면 같은 값입니다. `local`은 simple을 로컬에 고정합니다(`dispatchPool.simpleOffload`가 켜져 있으면 simple을 원격으로 넘길 수 있습니다, [`dispatchPool`](install.md#dispatchpool)).
+  - 원격 omp(simple·worker)도 로컬 자식과 같은 기본 오버레이(`lsp.shared`·`mcp.shared`·`tools.textToolCalls` 끔)를 먼저 받습니다. 호스트에 임시 파일로 만들어 넘기고 실행이 끝나면 지우며, 오너의 오버레이·`ompArgs`가 뒤에 와서 이깁니다.
+  - 원격 인자(cwd·지시문)는 하나씩 작은따옴표로 감싸 보냅니다. cwd(와 호스트 `workDir`)의 `~`와 맨 앞 `~/`는 원격 홈으로 풀리고, `~user`나 `$HOME`은 글자 그대로입니다.
+  - 새 원격 시작 전에 `cwd`(없으면 호스트 `workDir`, 그것도 없으면 `~`)를 호스트에서 `realpath`로 확인합니다(후속·읽기는 점검 없음). 없거나 파일이면 `시작 거부: <호스트> <사유>`이며 `$HOME`으로 대신하지 않습니다. 통과하면 호스트가 돌려준 실제 경로에서 시작하고(비밀 디렉터리 규칙 재적용) 결과의 `cwd`도 그 경로입니다.
+- 원격 호스트가 없으면 simple만 쓸 수 있습니다.
+- 없어진 인자(TASK 등록 인자·`enqueueOnFull`·`force`)는 레인 안내와 함께 거부됩니다. 긴 구현은 [작업 레인](#작업-레인)으로 갑니다. `host: "auto"`는 레인 안내 없이 `알 수 없는 호스트: auto (등록된 호스트: …)` 오류입니다.
 - **동결**: `jabbu-pocket freeze` 중에는 "동결 중" 오류([동결(킬스위치)](operations.md#동결킬스위치)).
 
 #### 감사 로그와 외부 호출 타임아웃
-데몬의 외부 호출(ssh, 로컬 git·`omp -p`)은 `realProcessRunner` 한 지점에서 `~/.jabbu/logs/dispatch-audit.jsonl`에 남습니다(0600, 5MB×최대 4개 회전).
+데몬의 외부 호출(원격 ssh, 로컬 git·`omp -p`)은 `realProcessRunner` 한 지점에서 `~/.jabbu/logs/dispatch-audit.jsonl`에 남습니다(0600, 5MB×최대 4개 회전).
 - 필드: `ts`, `host`(로컬이면 `local`), `argv0`, `cmd`(마스킹 후 300자), `cmdSha256`(마스킹 전체 명령 해시 앞 16자), `rc`(타임아웃 `null`), `ms`, `timedOut`, `origin`(`jabbu_dispatch` 호출일 때).
 - 기록 실패는 호출을 막지 않고 `dispatch_audit_write_failed`를 한 번 남깁니다. 데몬에서만 켜져 CLI의 `jabbu-pocket backup` ssh/scp는 안 남습니다.
 
-#### 오너 차단 목록
-config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)를 적어 두면 `jabbu_dispatch`의 `task`와 레인의 제목·브리프·수락 기준을 일이 시작되기 전에 훑습니다. 걸리면 승인 카드로도 못 넘기고 `오너 명령 차단 목록(<패턴>)에 걸려 실행할 수 없습니다` 오류입니다(로그 `dispatch_owner_deny_blocked`). 목록이 비었으면 글을 검사하지 않습니다.
-- 명령을 금지하는 문장 안에 있어도 걸립니다. 따옴표로 쪼갠 낱말, 줄 끝 `\` 이음, 브레이스, 마크다운·HTML, git 전역 옵션과 명령줄 별칭은 실제 셸 표기로 바꿔 대조합니다.
-- 앞 64KiB만 봅니다. 목록이 있는데 글이 그보다 길면 `truncated`로 거부합니다.
+#### 위임 전 위험 검사
+워커·simple 지시문의 앞 64KiB를 줄 단위로 훑습니다(원격·simple 모두 `task`). 64KiB를 넘어 못 본 지시문은 고위험입니다.
+
+- 고위험: 하드 리셋·강제 clean·강제 push·`main`·`master` push·`git branch -D`, `git checkout -- *`·`git restore -- '*'`, `DROP TABLE` 류, `TABLE` 없는 `TRUNCATE users;`·`DROP SCHEMA public CASCADE`(유닉스 `truncate -s 0 <파일>`과 `truncate output` 같은 산문은 아님), systemctl(`try-restart`·`reload-or-restart`·`mask` 포함)·docker·podman·`docker-compose`·`podman-compose`·pm2 조작과 `docker volume rm`·`prune`(`systemctl -t service stop x`·`docker -H x compose -f y down`처럼 값이 딸린 옵션이 끼어도 같음. 하위 명령 앞에 `--dry-run`·`--help`가 있으면 아님), `mkfs`, `dd of=/dev/`, 봇 홈의 `secrets`. 봇 홈은 `~/.jabbu`, 이름 붙인 설치의 `~/.jabbu-<이름>`, 이 데몬의 `JABBU_HOME`(절대 경로·링크를 푼 경로·`~/`·`$HOME/` 표기)이며 `secrets` 밖의 파일은 막지 않습니다.
+  - 삭제·재부팅: `/`·`~`·`$HOME`·`$JABBU_HOME` 대상 `rm -rf`(`$JABBU_HOME`은 `rm`과 그 사이에 한글이나 `then` 같은 산문이 없을 때만), 그 경로·봇 홈을 걸으며 `-delete`하거나 `-exec`·`-execdir`·`-ok`·`-okdir`로 `rm -rf`·`shred`하는 `find`, 명령 위치의 `reboot`·`shutdown`·`poweroff`·`halt`(`sudo`·`env`·`nohup` 뒤 포함)·`systemctl reboot`(`reboot 필요` 같은 산문은 아님).
+- 주의: 패키지 설치, `OMP_OWNER_APPROVED`.
+- 표기 환원: 줄 끝 `\` 이음(`git reset \` 다음 줄 `--hard`도 고위험, 발견은 이어진 첫 줄 번호), `$'...'`(`\n`·`\r`은 절 경계), 인용 분할(`r""m`·`s'ec'rets`), 이스케이프(`\/etc`·`\--hard`·`\"`)는 실제 셸 표기로 바꿔 검사합니다. 발췌와 줄 번호는 언제나 원문입니다.
+  - 브레이스: 공백 없는 낱말의 `{a,b}`는 낱말마다 따로 펼쳐 봅니다(`rm -rf {/var/lib/x,/tmp/y}`·`git reset {--hard,}`는 고위험). 따옴표 안의 것, JSON·객체 리터럴, `import {a,b}` 같은 선언은 펼치지 않습니다. 위험을 보는 명령의 낱말 하나가 상한(64개 낱말·브레이스 16개)을 넘게 펼쳐지면 그 자체로 고위험입니다(`brace_expansion_limit`).
+  - 마크다운·HTML: 명령 낱말에 붙은 코드 스팬과 짝이 맞는 글자 꾸밈 태그(`<b>…</b>`·`<span>…</span>` 등)·`<wbr>`은 지우고, `<li>`·`<a>`·`<option>` 같은 나머지 짝은 명령의 경계로 봅니다(``git re`set` --hard``·`git <b>reset</b> --hard`는 고위험). `cmd < a > b`·`Record<K, V>`·`rm -rf <dir>/`는 태그로 보지 않습니다.
+- `.jabbu/secrets` 변형도 고위험: `~/.jabbu/./secrets`·`$HOME//.jabbu//secrets` 같은 `/`·`./` 혼합, `~/.jabbu/sec*`·`~/.jabbu/{secrets,logs}` 같은 글롭·브레이스(`~/.jabbu/logs/../sec*`처럼 `..`을 접은 뒤의 것도), 봇 홈 안에서 파일 명령에 준 `sec*`(`cp -r sec* /tmp/x`. `grep`의 패턴, `find -name`, `--exclude`·`zip -x` 뒤는 아님. `secrets` 안에서 돌리는 검색은 패턴만 있어도 고위험), `${JABBU_HOME:-…}/secrets`·`${JABBU_HOME%/}/secrets`, 접으면 봇 홈이 되는 `cd ~/.jabbu/logs/..` 뒤 상대 `secrets/…`, 줄 바꿔 이어진 `cd ~/.jabbu` 다음 줄의 `cat secrets/x`(다음 줄은 `secrets/…`·`./secrets`·파일 명령 인자 꼴만 보고, 다른 `cd`·`popd`·코드 블록 경계에서 풀림. 한 줄에서 열고 닫은 ```` ```pwd``` ````는 코드 블록이 아님). `cd`는 `builtin`·`command`·`X=1`·`\cd`가 앞에 붙거나 줄 끝 `\`로 나뉘어 있어도 같습니다(`sudo cd`·`env cd`는 이 셸을 옮기지 않으므로 아님).
+- **금지 표지**: 명령이 든 절에 `하지 않는다`·`금지`·`never`·`do not` 등이 있으면 주의로 내립니다. 규칙 정의 꼴(`- git_reset_hard: git reset --hard` 같은 검사기 설명)은 명령이 접두어 뒤 백틱 안에만 있으면 주의, 접두어 뒤 평문에 있으면(`git_reset_hard: 지금 git reset --hard HEAD~9`) 고위험입니다. 줄머리 표지 `- no `는 줄 첫 절에만 적용됩니다.
+  - 절 경계: 구두점(`;`·`,`·`，`·`、`, 뒤에 공백이 오는 `.`·`。`·`!`·`?`), `and`·`then`·`but`·`after`·`before`, `하고`·`한 뒤`·`한 다음`·`한 후`·`해서`·`하여`·`그리고`·`다음에`·`후에`·`뒤에`·`하지만`·`으나`·`는데`·`으면서`(`don't be afraid to`·`don't wait`·`don't ask`·`do not stop until`은 재촉, `통과하지 않으면`·`풀리지 않는다면`·`응답하지 않을 때`·`응답하지 않아서`·`응답하지 않길래`는 조건·이유로, `응답하지 않는 데몬`처럼 명사를 꾸미는 `하지 않는/않은/않던`은 설명으로, `don't delay`는 재촉으로, `if`·`when` 뒤의 `don't pass`·`do not respond` 같은 상태 동사는 쉼표가 없어도 조건으로 읽어 금지로 보지 않음. `실행하지 않는 명령`·`하지 않는 것`처럼 그 명사가 명령 자체를 가리키거나 바로 뒤가 명령이면 금지). 명령 글자와 그 절 안 괄호 내용은 표지로 보지 않고, 괄호 안 명령은 안팎 절을 함께 봅니다.
+  - 예: `git reset --hard origin/main 하고, rebase는 하지 마`는 고위험, `데몬 재시작(systemctl --user restart jabbu)는 하지 않는다`는 주의.
+- **판정**: 고위험은 오너 승인 카드를 거쳐 승인일 때만 내보냅니다. 카드는 고위험 항목부터 최대 5건을 통째로 들어가는 만큼 싣고, 못 실은 것이 있으면 요약에 `아래 N건 외 M건 더 있음 (<규칙>)`을 적습니다. 거부·시간 초과·답장·승인 장치 없음이면 워커 없이 오류입니다. 주의는 그대로 내보내고 결과 끝에 `위험 검사: advisory (<규칙>)`. simple도 같고 승인 시 출력 끝에 `위험 검사: high_risk 승인됨 (<규칙>)`, 조회만 하는 호출은 검사하지 않습니다. 로그 `dispatch_risk_advisory`·`dispatch_risk_high`·`dispatch_risk_approved`·`dispatch_risk_refused`.
+- **오너 차단 목록**: config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)에 걸리면 고위험 판정과 별개로 승인 카드로도 못 넘기고 `오너 명령 차단 목록(<패턴>)에 걸려 실행할 수 없습니다` 오류입니다(로그 `dispatch_owner_deny_blocked`).
 
 ## 레인 자동 머지
 `작업 레인`의 머지는 보통 `🔍 머지 대기` 카드의 `머지` 버튼(오너의 "머지해")을 기다립니다. config `taskAutoLand`를 넣으면 아래를 **모두** 채운 레인은 레인이 닫힐 때 코어가 모델 턴 없이 머지·push합니다([머지](#머지outcome-카드)와 같은 절차). 카드는 버튼 없는 `🚚 자동 머지` 알림이 되고 서비스 반영(재시작)은 포함되지 않습니다.
@@ -32,8 +59,8 @@ config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)를 적어 두면 `ja
 - 레인 저장소의 git 공통 디렉터리(`git rev-parse --git-common-dir`)가 `repos` 항목과 같아야 합니다(같은 저장소의 다른 워크트리는 맞고 이름만 비슷한 저장소는 아님).
 - 위험등급 ≤ `maxRisk`(기본 `L2`), 봇이 워크트리에서 다시 돌린 `[check: …]`가 1개 이상이고 모두 통과.
 - 바뀐 파일이 보호 구역(`src/lanes/protected-paths.ts`, [설계 코어 §4](architecture.md#4-보호-구역))에 닿으면 레인 위험등급이 그 경로 하한(L3·L4)까지 올라가고, 올라간 등급이 `maxRisk` 이하여야 합니다.
-- 봇이 동결(`jabbu-pocket freeze`) 상태가 아님.
-- `risk`를 생략한 레인은 `L3`.
+- 무결성 경고와 "같은 커밋 증거" 경고가 없고, 봇이 동결(`jabbu-pocket freeze`) 상태가 아님.
+- `risk`를 생략한 레인은 `L3`. 무결성 거부를 오너 승인으로 넘긴 레인은 안 됩니다.
 - 범위 밖 파일과 막는 남은 일(`jabbu_claim_done`의 `leftovers` 중 `blocking: true`)이 없어야 합니다(막는 남은 일이 있으면 `머지` 버튼도 없음).
 - `review`를 켰으면 그 커밋의 독립 리뷰가 `CLEAR`여야 합니다([독립 리뷰](#레인-자동-머지-전-독립-리뷰-review)).
 
@@ -75,7 +102,7 @@ config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)를 적어 두면 `ja
 
 ## 작업 레인
 `작업: <제목> @<프로젝트 절대경로>` 메시지나 host tool `jabbu_work_start`로 레인이 열려, 그 경로의 git 저장소 전용 worktree에서 일합니다. `작업:` 메시지는 별도 스레드를 열고, `jabbu_work_start`는 호출한 대화가 이미 스레드이면 그 대화의 첫 레인이 그 스레드를 그대로 쓰며 그 밖에는 새 스레드를 엽니다.
-- 모델은 오너가 레인을 달라고 했거나, 오너와의 스레드가 따로 필요하거나, 결과를 외부 PR로 낼 때(`externalPr`)만 스스로 엽니다. 오래 걸리거나 여러 단계인 구현(다른 저장소 포함)은 이 레인으로 합니다. 오너는 채팅 첫 줄 `작업:`으로, 모델은 `jabbu_work_start`로 엽니다. `jabbu_dispatch`는 한 번에 끝나는 일용입니다.
+- 모델은 오너가 레인을 달라고 했거나, 오너와의 스레드가 따로 필요하거나, 결과를 외부 PR로 낼 때(`externalPr`)만 스스로 엽니다. 오래 걸리거나 여러 단계인 구현(다른 저장소 포함)은 이 레인으로 합니다. 오너는 채팅 첫 줄 `작업:`으로, 모델은 `jabbu_work_start`로 엽니다. `jabbu_dispatch`는 한 번에 끝나는 일과 원격 자유 형식 worker용입니다.
 - 레인 ID `L-YYYYMMDD-NN`(봇 시간대 날짜). 저장소 옆 `<저장소>-l-yyyymmdd-nn` worktree의 브랜치 `lane/L-YYYYMMDD-NN`에서 일하고(경로가 하위 디렉터리였으면 worktree 안 같은 하위 경로) 저장소 체크아웃은 안 건드립니다. git 저장소가 아니거나 HEAD가 분리됐거나 경로에 영숫자·`_ . / -` 밖의 문자가 있으면 시작하지 않습니다. 다른 레인의 worktree 안(그 안의 별도 저장소 포함)도 그 레인을 정리하면 함께 사라지므로 시작·예약을 거부하고 원래 저장소 경로를 알려 줍니다. 레인 이름은 비밀값을 가린 제목으로 만듭니다. 동시에 최대 4개(`lanes.maxConcurrent`로 1~64, 레인마다 worktree라 같은 저장소에도 여럿).
 - `🔄 제목` 루트와 `⏳` 상태 메시지(15분마다, 단계 보고 시 바로 갱신)를 두고 `jabbu_lane_progress`로 보고합니다. 보고에는 `evidence`가 필요합니다: `{file}`(worktree 안 일반 파일, 10MiB 이하; 심볼릭 링크·worktree 밖 거부) 또는 `{toolCallId}`(이 세션에서 오류 없이 끝난 도구 호출, `jabbu_*` 도구는 제외) 중 하나이고 코어가 sha256을 같이 기록합니다(현황판 레인 줄 툴팁). 증거가 없거나 확인 실패면 `progress not recorded: <이유>`이며, 오너에게 묻는 `needsOwner: true` 보고만 증거 없이 받습니다.
 - 시작이 거절되면(예: 첫 요청의 명령을 omp가 모름) 그 사이 레인 스레드에 쓴 메시지는 전달하지 않고 `🚫 레인이 시작되지 않아 기다리던 메시지 N개를 전달하지 않고 취소했습니다.`라고 알리며 `⏳` 상태를 취소로 끝냅니다.
@@ -109,6 +136,8 @@ config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)를 적어 두면 `ja
 - 완료를 확인하는 동안 레인 스레드의 오너 글은 답으로 보고 주장과 레인이 물은 질문을 거둡니다(`working`). 답은 명령이 아닌 글(모르는 `!낱말` 포함), 글 있는 `!followup`, `!stop`, `!new`, 인자 있는 `!resume`뿐이고 `!status`·`!model`·`!home` 같은 그 밖의 명령은 주장과 질문을 그대로 둡니다. 멈춘 동안 온 글도 `계속` 때 같은 기준으로 봅니다.
 - 미커밋 변경이 있거나 시작 커밋 뒤 새 커밋이 없거나 커밋이 그 저장소에 없으면 사유와 함께 거부.
 - `[check: …]`가 있으면 코어가 worktree에서 하나씩 다시 실행해 실패하면 `check AC-n 실패`로 되돌립니다. 클레임 커밋이 worktree HEAD가 아니면 검사 없이 되돌립니다. `git status`가 못 보는 변경(`--assume-unchanged`·`--skip-worktree`)도 찾아 되돌립니다. 심볼릭 링크는 가리키는 파일이 아니라 링크 글자로 견주고, 일반 파일 자리의 FIFO·장치 파일은 읽지 않고 변경으로 봅니다. 같은 커밋은 재검사하지 않고, 검사를 바로 못 돌렸으면 5분 뒤 재판정.
+- git을 통과해도 추가 코드 줄의 TODO·FIXME, 건너뛴 테스트(`it.skip`·`test.only`), `not implemented` 같은 스텁, `doc/boulder.json` 같은 작업 조정 파일 변경(`coordination_file_change`)이나 가드 삭제(대응 부정 테스트 없음), 밝히지 않은 export 삭제, 기능 끄기(`undeclared_feature_removal`), 명령 없는 "통과" 주장이 있으면 무결성 거부. CSS·SCSS의 `block`(선택자·속성값)은 가드로 보지 않고, HTML·Vue·Svelte에서는 스크립트로 쓴 `block`(호출·조건·비교·대입·`return`)만 가드로 봅니다. 예외는 오너 승인 버튼으로만, 카드를 거절하면 고칠 점이 워커에게 돌아갑니다.
+- 답이 없어 만료되면 코드가 레인을 멈추고(현황판 "멈춤") 스레드에 한 번 알립니다. 같은 승인 카드는 다시 안 띄우고, 카드가 떠 있을 때 워커가 다시 완료를 알려도 만료되면 멈춥니다. `계속`이라 하면 고칠 점이 워커에게 돌아가고(동결 중이면 풀릴 때) 그 뒤 같은 사유로 다시 완료를 알리면 카드를 한 번 더 띄웁니다.
 
 **할 일 심기**: 새 레인 세션 첫 턴 직전에 코어가 omp 할 일 목록(RPC `set_todos`)을 넣습니다: `수락기준` 단계(수락기준마다 `AC-n: <글>`, `[check: …]` 꼬리 뺌; 첫 프롬프트의 `수락기준:` 본문은 그대로)와 `마무리` 단계(`변경 모두 커밋`, `jabbu_claim_done 호출`; 수락기준이 없으면 `마무리`만). 이어 가는 세션·`!reopen`·`agent`가 `agy`일 때는 넣지 않고(`set_todos_unsupported`), 실패해도 경고(`lane_set_todos_failed`)만 남기고 턴은 돕니다.
 
@@ -147,6 +176,8 @@ config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)를 적어 두면 `ja
 - **막힘**: 체크아웃된 기준 브랜치에 미커밋 변경이 있으면 `🚧 머지 막힘` 카드(사유, 버튼 그대로). 치운 뒤 `머지`를 다시 누릅니다. 기준 체크아웃에서 git이 무시하는 파일을 머지가 덮어쓰게 되면 그 파일을 그대로 두고 멈추며 사유에 파일 이름을 적습니다. PR이 원격에서 이미 머지된 뒤 로컬 동기화만 못 한 경우는 머지 실패가 아니라 `✅ 머지 완료`에 `merged-not-synced: <이유>`로 적습니다.
 - **`고쳐서 다시 올리기` 버튼**: `🚧 머지 막힘` 카드에만 있습니다(고칠 것 없이 오너 확인만 기다리는 `자동 머지 꺼짐`·`자동 머지 보류`에는 없음). 누르면 막힌 사유와 막는 남은 일을 인용해 스레드에 `!reopen`을 쓴 것과 똑같이 레인을 다시 엽니다. 레인이 고쳐 다시 완료를 주장하면 새 카드가 올라오고, 머지는 그 카드에서 다시 정합니다(`taskAutoLand` 조건을 채우면 코어가 머지). 원인이 레인 worktree 밖(기준 체크아웃의 미커밋 변경·설정·인증)이면 레인은 손대지 않고 필요한 일만 적으니, 직접 치운 뒤 `머지`를 누르는 편이 빠릅니다.
 - **ff 불가(기준 브랜치가 앞서 나감)**: 기준 브랜치·원격은 두고 레인을 🔄 working으로 돌려 "기준 브랜치 위로 rebase하고 다시 `jabbu_claim_done`"을 지시하며 다시 닫힐 때 검사도 돕니다. 두 번째 ff 불가는 `🚧 머지 막힘`으로 오너에게 넘깁니다. 동결 중이면 레인을 되돌리지 않고 기다렸다가 풀린 뒤 첫 점검에서 한 번만 되돌려 지시합니다(PR의 CI 빨강도 같음).
+- 무결성 검사는 diff를 기준 브랜치 현재 끝과 클레임 커밋의 merge-base부터 보므로 rebase한 레인이 기준 브랜치 쪽 커밋(다른 작업의 `test.skip` 등) 때문에 거부되지 않습니다. `!reopen`한 레인은 직전 클레임이 이력에 있으면 그 뒤 작업만 봅니다. 기준 브랜치가 없어졌거나 diff를 읽지 못하면(git 실패·시간 초과·공통 조상 없음 포함) 조용히 통과시키지 않고 이유를 적어 `lane_diff_unavailable` 거부(오너 승인 카드로 넘길 수 있음). 바뀐 것이 정말 없는 빈 diff는 통과합니다.
+- 코드·시험 파일을 실행되지 않는 이름(`.disabled`·`.txt`, 시험 러너가 집지 않는 시험 이름 등)으로 옮기면 삭제와 똑같이 판정합니다. 이름만 바꾸거나 디렉터리를 옮긴 것, 다른 코드 확장자(`.mts` 등)나 확장자 없는 스크립트 이름으로 옮긴 것은 통과합니다. 러너 설정에서 빠지는 디렉터리로 옮긴 것은 가려내지 못합니다.
 - 레인을 검증하고 머지하는 git과 `[check:]` 명령은 `GIT_NO_REPLACE_OBJECTS=1`로 실행해 `git replace`가 보여 주는 내용이 아니라 실제 객체를 판정합니다. 레인 작업자의 git은 그대로입니다.
 - **push 거부**(원격이 앞섬, 체크아웃된 비베어 원격 등): 로컬 머지·정리는 끝난 채 `⚠️ 머지됨 · push 안 됨` 카드에 사유를 남기고 임시 브랜치로 돌려 올리지 않습니다. 나중에 `origin`의 기준 브랜치에 레인의 작업이 모두 보이면(아래 `반영 판정`) 다음 점검이 `✅ 머지 완료`로 바꿉니다.
 - **반영 판정**: PR 머지 확인, 나중에 손으로 한 push 확인, 레인 밖 머지 확인이 같은 기준을 씁니다. ① 클레임 커밋이 대상 브랜치에 있거나, ② 레인의 변경 전체가 커밋 하나로(squash) 또는 파일 내용 그대로 있거나, ③ 레인이 만든 커밋이 모두 같은 패치로 있고 머지 커밋도 설명될 때만 반영입니다. 레인이 시작하기 전부터 있던 남의 미push 커밋은 묻지 않습니다. 하나라도 빠졌으면(강제 푸시로 커밋이 사라진 PR 등) 브랜치와 worktree를 남기고 보류합니다.

@@ -1,7 +1,8 @@
 import { redact } from "../redact";
 import type { LaneChanges } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
-import { forkPoint, type GitResult, type GitRunner, gitRunner, originTip } from "./verify";
+import { forkPoint, originTip } from "./integrity";
+import { type GitResult, type GitRunner, gitRunner } from "./verify";
 
 /**
  * What a closed lane's claim commit changed against its base branch, for the Outcome card:

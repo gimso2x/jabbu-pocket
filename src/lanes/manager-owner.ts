@@ -43,6 +43,7 @@ export function onOwnerMessage(core: LaneCore, lane: LaneRow, text = ""): void {
 			{ event: "reopened", ...(lane.meta.baseSha === undefined ? {} : { sha: lane.meta.baseSha }) },
 			{
 				...resetRunMeta(lane.meta, now),
+				integrityApproval: undefined,
 				baseSha: lane.meta.sha ?? lane.meta.baseSha,
 				land: undefined,
 				// Only a PR that exists is kept: the next close asks `PR 갱신` for the same PR.
@@ -63,7 +64,12 @@ export function onOwnerMessage(core: LaneCore, lane: LaneRow, text = ""): void {
 			);
 		}
 	} else if (lane.status === "done-claimed" && answers)
-		store.transitionLane(lane.name, "working", { event: "owner_reply" }, { claim: undefined });
+		store.transitionLane(
+			lane.name,
+			"working",
+			{ event: "owner_reply" },
+			{ claim: undefined, integrityApproval: undefined },
+		);
 }
 
 /**

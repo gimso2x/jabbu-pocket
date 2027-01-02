@@ -35,6 +35,7 @@ import {
 } from "./peer-health";
 import { buildLanesSection } from "./peer-work";
 import type { PeerInstall } from "./peers";
+import { type DispatchPoolInfo, hasPoolView, readDispatchPool } from "./pool-nodes";
 import { mergedPeerHealthSection, startRemotePeerHealth } from "./remote-peer-health";
 import { createSessionModelReader } from "./session-model";
 import {
@@ -159,6 +160,8 @@ export interface DashboardSnapshot {
 	costLedger?: Section<CostLedgerInfo>;
 	/** Local host CPU/memory/browser metrics: only with `SnapshotDeps.usageLimits`. */
 	hostMetrics?: Section<HostMetricsInfo>;
+	/** 3-node dispatch pool capacity (`SnapshotDeps.usageLimits` + configured pool/`ssh-omp` host). */
+	dispatchPool?: Section<DispatchPoolInfo>;
 	/** 겹침 marks ({@link OverlapView}); absent when nothing overlaps and no agy session exists. */
 	overlaps?: OverlapView;
 }
@@ -166,7 +169,15 @@ export interface DashboardSnapshot {
 export type DashboardConfig = Partial<
 	Pick<
 		JabbuConfig,
-		"agent" | "ompExecutable" | "ompProfile" | "offsite" | "costCap" | "hostSessionCeiling" | "dashboard"
+		| "agent"
+		| "ompExecutable"
+		| "ompProfile"
+		| "offsite"
+		| "dispatchPool"
+		| "dispatchHosts"
+		| "costCap"
+		| "hostSessionCeiling"
+		| "dashboard"
 	>
 > & {
 	/**
@@ -268,6 +279,10 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 		const usageConfig = deps.usageLimits === true ? config?.dashboard?.usageLimits : undefined;
 		const usageLimits = usageConfig && readUsageLimits(usageConfig, deps.run, deps.now);
 		const hostMetrics = deps.usageLimits === true ? readHostMetrics(run, deps.now) : undefined;
+		const dispatchPool =
+			deps.usageLimits === true && config !== undefined && hasPoolView(config)
+				? readDispatchPool(config, run, deps.now, deps.homeDir, db)
+				: undefined;
 		void startRemotePeerHealth(deps.peers ?? [], { run, now: () => now });
 		const costLedger = deps.usageLimits === true ? readCostLedger(deps.homeDir, deps.now, timezone) : undefined;
 		const daemon = section(async (): Promise<DaemonInfo> => {
@@ -437,6 +452,7 @@ export async function buildSnapshot(deps: SnapshotDeps): Promise<DashboardSnapsh
 			...(resolvedUsage === undefined ? {} : { usageLimits: resolvedUsage }),
 			...(costLedger === undefined ? {} : { costLedger: await costLedger }),
 			...(hostMetrics === undefined ? {} : { hostMetrics: await hostMetrics }),
+			...(dispatchPool === undefined ? {} : { dispatchPool: await dispatchPool }),
 			...shownOverlaps((await editOverlaps).overlaps, await turns, await lanes),
 		};
 	} finally {

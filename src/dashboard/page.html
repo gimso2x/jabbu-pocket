@@ -336,12 +336,17 @@ function botBlock(bots) {
 	});
 	return fold("bots", `봇 ${rows.length}`, ...rows);
 }
-function serverCol(name, hm) {
+function serverCol(n) {
+	const name = n.label || n.host;
+	const head = (meta) => h("div", "cell-head", h("b", "", name), meta ? h("span", "res-sub", meta) : null);
+	if (!n.reachable || !n.hm) return h("div", "", head(), note(n.reachable ? "수치 없음" : "꺼져 있음"));
 	const res = (label, pct, tone) => gauge(label, pct, tone, `${name} ${label} ${pct}%`);
+	const cpus = n.cpus ?? n.hm.cpuCores;
+	const meta = [cpus ? `${cpus}코어` : "", n.freeDiskGiB == null ? "" : `여유 ${Math.round(n.freeDiskGiB)}GB`];
 	return h("div", "",
-		h("div", "cell-head", h("b", "", name), hm.cpuCores ? h("span", "res-sub", `${hm.cpuCores}코어`) : null),
-		res("CPU", hm.cpuPct, high(hm.cpuPct, 80, 100)),
-		res("메모리", hm.memUsedPct, high(hm.memUsedPct, 75, 90)));
+		head(meta.filter(Boolean).join(" · ")),
+		res("CPU", n.hm.cpuPct, high(n.hm.cpuPct, 80, 100)),
+		res("메모리", n.hm.memUsedPct, high(n.hm.memUsedPct, 75, 90)));
 }
 function costBlock(cost) {
 	if (!cost.ok) return fold("cost", "7일 비용", note("읽지 못함"));
@@ -584,7 +589,10 @@ function draw(s) {
 	const next = items(s.monitors).filter((m) => m.nextFireAt).sort((a, b) => (a.nextFireAt < b.nextFireAt ? -1 : 1))
 		.slice(0, 5);
 	const usage = s.usageLimits;
+	const pool = s.dispatchPool;
 	const cost = s.costLedger;
+	const nodes = pool?.ok ? pool.nodes
+		: s.hostMetrics?.ok ? [{ host: s.botName || "서버", reachable: true, hm: s.hostMetrics }] : [];
 	const chip = (label, value, cls = "") => h("span", `chip ${cls}`, label, h("b", "", value));
 	const doneRow = (t) => {
 		const title = h("span", "row-main", h("span", "row-title one", t.title));
@@ -647,9 +655,7 @@ function draw(s) {
 					usage.ok ? h("div", "cols", ...usage.sources.map(quotaCol)) : note("읽지 못함"))]
 				: []),
 			...(s.peerHealth ? [botBlock(s.peerHealth)] : []),
-			fold("servers", "서버", s.hostMetrics?.ok
-				? h("div", "cols", serverCol(s.botName || "서버", s.hostMetrics))
-				: note("읽지 못함"))),
+			fold("servers", "서버", nodes.length > 0 ? h("div", "cols", ...nodes.map(serverCol)) : note("읽지 못함"))),
 	);
 	document.getElementById("unread").replaceChildren(
 		...(unread.length > 0 ? [note(`읽지 못한 항목: ${unread.join(", ")}`)] : []),

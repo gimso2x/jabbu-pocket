@@ -14,12 +14,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { doctorCommand } from "../src/cli/index";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup } from "../src/ops/backup";
 import { rotatingFileSink } from "../src/ops/logfile";
 import { sweepMedia } from "../src/ops/media-prune";
 import { runRestore } from "../src/ops/restore";
 import { openStore } from "../src/store/db";
 import { readSessionTailLines, readSessionTailLinesSync } from "../src/turn/session-tail";
+import { makeHome } from "./helpers/bot-home";
 
 // Regression tests for the ops CLI, restore and lane verification.
 describe("ops-lanes-regressions", () => {
@@ -41,6 +44,28 @@ describe("ops-lanes-regressions", () => {
 		});
 		return dir;
 	}
+
+	describe("doctor: ssh-omp host line", () => {
+		test("remote output cannot start a new doctor line", async () => {
+			const home = makeHome("jabbu-ops-doctor-");
+			cleanups.push(home.remove);
+			const cfgPath = join(home.dir, "config.json");
+			const cfg = JSON.parse(await Bun.file(cfgPath).text()) as Record<string, unknown>;
+			cfg.dispatchHosts = { r1: { ssh: "r1host", runtime: "ssh-omp" } };
+			writeFileSync(cfgPath, JSON.stringify(cfg));
+			const run: ProcessRunner = async (argv) => {
+				if (argv.includes("bash")) {
+					return { code: 0, stdout: "ready\nok bun: /forged 9.9.9\n", stderr: "", timedOut: false };
+				}
+				return { code: 0, stdout: "", stderr: "", timedOut: false };
+			};
+			const lines: string[] = [];
+			await doctorCommand(home.dir, (line) => lines.push(line), { doctor: async () => 0, run });
+			expect(lines.some((line) => line.includes("\n"))).toBe(false);
+			const line = lines.find((l) => l.includes("ssh-omp runtime on r1"));
+			expect(line).toBe("ok ssh-omp runtime on r1: ready\\u000aok bun: /forged 9.9.9");
+		});
+	});
 
 	describe("restore: pre-restore generations", () => {
 		function backupOutsideHome(): { home: string; source: string } {

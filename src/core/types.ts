@@ -25,6 +25,7 @@ export type CommandKind =
 	| "followup"
 	| "council"
 	| "repair"
+	| "secret"
 	| "preset"
 	| "stop"
 	| "restart"
@@ -41,6 +42,7 @@ export const COMMAND_TEXT: Record<CommandKind, string> = {
 	followup: "!followup",
 	council: "!council",
 	repair: "!repair",
+	secret: "!secret",
 	preset: "!preset",
 	stop: "!stop",
 	restart: "!restart",
@@ -64,7 +66,7 @@ export const HOME_COMMAND = "!home";
 export const isHomeCommand = (text: string): boolean => text.trim() === HOME_COMMAND;
 
 /** Kinds that take an argument after the command word; the others only count when they are the whole message. */
-const ARG_WORDS = "model compact resume queue followup council repair preset";
+const ARG_WORDS = "model compact resume queue followup council repair secret preset";
 export const TAKES_ARG: ReadonlySet<CommandKind> = new Set(ARG_WORDS.split(" ") as CommandKind[]);
 
 export type ParsedCommand =

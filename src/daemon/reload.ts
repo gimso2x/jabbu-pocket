@@ -13,7 +13,7 @@ export const LIVE_FIELDS = fieldsOf(LIVE);
 export const RESTART_FIELDS = fieldsOf(RESTART);
 export const CLI_FIELDS = fieldsOf(CLI);
 
-/** Key order in the file is not a change: every object's keys are sorted, so reordering keys inside `dashboard` / `lanes` reports no phantom change or restart. */
+/** Key order in the file is not a change: every object's keys are sorted, so reordering keys inside `dashboard` / `dispatchHosts` / `lanes` reports no phantom change or restart. */
 const sortKeys = (_key: string, value: unknown): unknown => {
 	const record = asRecord(value);
 	return record === undefined ? value : Object.fromEntries(Object.entries(record).sort(([a], [b]) => (a < b ? -1 : 1)));

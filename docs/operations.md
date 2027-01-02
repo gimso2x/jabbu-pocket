@@ -8,7 +8,7 @@
 
 ```sh
 bun src/main.ts status [--json]   # 데몬이 꺼져 있으면 DB를 직접 읽습니다
-bun src/main.ts doctor            # home·secrets·omp·bun·Discord·백업 번들·스윕 heartbeat(데몬 생존) 점검.
+bun src/main.ts doctor            # home·secrets·omp·bun·Discord·백업 번들·스윕 heartbeat(데몬 생존) 점검. dispatchHosts마다 ssh 도달과 `ssh-omp` 호스트의 런타임 점검(`ok`/`fail <사유>`, 호스트 줄은 실패해도 종료 코드 그대로)
 bun src/main.ts gates [--json] [--strict] [--ko]   # 읽기 전용 건강 판정 — 게이트 하나라도 열리면 exit 1, --strict는 판정불가(unknown)도 exit 1, --ko는 마지막 줄을 한국어로
 bun src/main.ts gc [--dry-run]    # `sessionRetentionDays`(기본 30일)가 지난 이전 대화 세션·오래 쉰 채널 스레드 세션·삭제된 모니터와 끝난 레인의 세션, 닫힌 레인 증거(`lanes/<레인>/artifacts`), 90일 지난 끝난 장부 행, 영수증(최근 30개만)·세션 복구 백업(대화마다 최근 5개만) 정리
 bun src/main.ts backup [--keep N] [--max-bundle-bytes N]
@@ -44,6 +44,7 @@ bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 �
 bun src/main.ts lanes watch|attach|agents …   # 작업 레인 세션 지켜보기·넘겨받기·하위 에이전트 보기
 bun src/main.ts monitors …        # 모니터
 bun src/main.ts omp trial|status|sync  # 봇 전용 omp 시험·상태·프로필 동기화
+bun src/main.ts onboarding [--reset]   # 첫 실행 온보딩 상태 조회·초기화
 bun src/main.ts dashboard [--port N] [--bind 127.0.0.1|::1]   # 읽기 전용 현황판(루프백 HTTP)
 journalctl --user -u jabbu -f
 ```
@@ -137,7 +138,7 @@ agy 드라이버는 이 설정을 쓰지 않습니다.
 
 `jabbu-pocket freeze --reason "…"`는 `~/.jabbu/FROZEN`(JSON: `since`, `reason`, `by`, 0600)을 씁니다. 데몬이 2초 안에 다시 읽어 재시작이 필요 없습니다. 동결 중:
 
-- `jabbu_dispatch`는 "동결 중" 오류를 내고 아무것도 실행하지 않습니다.
+- `jabbu_dispatch`는 모든 모드(원격 포함)에서 "동결 중" 오류를 내고 아무것도 실행하지 않습니다.
 - 모니터가 발사되지 않습니다. 시각이 된 발사는 `skipped`(사유 `frozen`)로만 남고 커서가 앞으로 가 해제해도 몰아서 쏘지 않으며, 큐에 있던 이벤트도 `skipped`(`error=frozen`)가 되고 script 점검은 안 돕니다. 한 번짜리 `at` 모니터는 기다렸다가(`monitor_at_held_frozen`) 해제 뒤 한 번 발사됩니다(동결 중 재시작으로 보류 기록이 사라진 채 24시간이 지났을 때만 `catchup_age`로 꺼짐). `monitors test`는 출력에 `"frozen":true`가 붙고 데몬이 `skipped`로 처리합니다.
 - 스킬맵도 다시 쓰지 않습니다.
 - 새 작업 레인 시작은 거부(`lane_refused_frozen`), 실행 중 레인에는 not-done 뒤 자동 재프롬프트를 안 보냅니다(`lane_send_held_frozen`). 재판정 도중 동결되면 not-done을 확정하지 않고(`lane_verdict_held_frozen`) 해제 뒤 첫 점검에서 다시 판정합니다. 오너가 시킨 머지가 기준 브랜치 앞섬이나 PR의 CI 빨강으로 레인을 되돌려야 하면 닫힌 채 두고 스레드에 한 번 알린 뒤(`lane_land_rework_held_frozen`) 해제 뒤 첫 점검에서 한 번만 되돌려 지시합니다. 레인 점검의 자율 부수효과(예약 시작 카드·만료 알림, PR 추적, 머지된 레인 정리, 죽은 `lanes attach` 회수)도 멈추고 해제 뒤 첫 점검이 처리합니다.
@@ -257,8 +258,9 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 `config.json`을 저장하거나(파일 감시) `bun src/main.ts reload`·`kill -HUP <데몬 pid>`를 보내면 데몬이 다시 읽어 결과를 `config_reloaded changed=… restart_required=… cli=…` 한 줄로 CLI 출력과 로그에 남깁니다.
 
 - **바로 반영(`changed`)**: 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다.
-  - 키: `idStart`, `recordsRepo`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `morningBrief`, `council`, `presets`, 그리고
+  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `morningBrief`, `council`, `presets`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`·`channels.discord.idleThreadArchive`(보관은 다음 점검부터).
+  - `dispatchHosts`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
   - `presets`에서 대화가 쓰는 프리셋(채널에서 물려받은 것 포함)의 `ompProfile`·`ompConfigOverlay` 경로가 바뀌거나 프리셋이 없어지면 그 대화의 omp 자식을 새로 띄웁니다. 도는 턴은 끊지 않고 끝난 뒤에 바꿉니다. 다른 대화의 자식은 그대로이고, 같은 경로의 overlay 내용만 고친 것은 알아채지 못합니다.
 - **재시작 필요(`restart_required`)**: 알리기만 하고 적용하지 않습니다.
   - 키: `channels`(위 네 Discord 접속 정책 키는 제외), `ompExecutable`, `ompProfile`, `ompConfigOverlay`, `workspaceDir`, `timezone`, `promptLanguage`, `model`, `thinking`, `idleTimeoutMinutes`, `approvalTimeoutMinutes`, `idleKeepResident`, `standbyOmp`, `hostSessionCeiling`, `agent`, `agyExecutable`, `offsite`, `dashboard`.

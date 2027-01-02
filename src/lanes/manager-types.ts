@@ -15,8 +15,10 @@ import type { WikiNotes } from "../wiki/notes";
 import type { AutoLandPolicy } from "./auto-land-policy";
 import type { GateSlot } from "./gate-slot";
 import type { LaneHostOps } from "./host";
+import type { IntegrityInput, IntegrityRefusal, LaneDiffRange } from "./integrity";
 import type { CoreRebaseResult } from "./land";
 import type { GatedLand } from "./land-gate";
+import type { LaneDiff } from "./lane-diff";
 import type { LaneAttachOutcome } from "./manager-session";
 import type { PrTools } from "./pr";
 import type { LaneLandMode, PrLandSeams } from "./pr-land-steps";
@@ -47,7 +49,7 @@ export interface LaneRequestOutcome {
 }
 
 export interface LaneManagerDeps {
-	/** `recordsRepo` as of now (live config): the lane's first prompt says where its `doc/plans/*.md` are there. */
+	/** `recordsRepo` as of now (live config): the lane's `doc/plans/*.md` are read from there. */
 	recordsRepo?(): string | undefined;
 	idStart?(): number | undefined; // `idStart` as of now (live config): the first daily lane number
 	store: Store;
@@ -79,9 +81,13 @@ export interface LaneManagerDeps {
 	lanesDir?: string;
 	/** Test seam; default checks the real git repository. */
 	verify?: (evidence: ClaimEvidence, cwd: string, baseSha?: string, baseBranch?: string) => Promise<VerifyResult>;
+	/** Test seam; default reads the lane's `git diff` from the merge-base with its base branch (`collectLaneDiff`). */
+	collectDiff?: (laneCwd: string, range: LaneDiffRange, sha: string) => Promise<LaneDiff>;
+	/** Test seam; default judges the claim's summary + diff. */
+	integrity?: (input: IntegrityInput) => IntegrityRefusal[];
 	/** Worktree creation and `[check: …]` runs on this machine (test seam; default `createLaneHostOps()`). */
 	hostOps?: LaneHostOps;
-	/** The approval card of an external PR publish, a forced lane start past a capacity refusal and an inconclusive-check override (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` and a forced start are refused, an override is not asked. */
+	/** The approval card of an external PR publish, a forced lane start past a capacity refusal and an integrity/inconclusive-check override (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` and a forced start are refused, an override is not asked. */
 	requestApproval?(request: {
 		channel: string;
 		summary: string;

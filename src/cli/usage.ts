@@ -28,7 +28,8 @@ export const DAEMON_USAGE = `  daemon                         run the bot (singl
 export const STATUS_USAGE = `  status [--json]                ledger counts, origins, omp version
 `;
 
-export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle
+export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then ssh reach and the ssh-omp
+                                 runtime per dispatchHosts entry (host lines are warnings and do not change the exit code)
 `;
 
 export const GC_USAGE = `  gc [--dry-run]                 delete previous-epoch session dirs, idle thread origins and deleted-monitor origins older than sessionRetentionDays (default 30)
@@ -89,6 +90,10 @@ export const FOLLOWUP_USAGE = `  followup arm --origin discord/ch/ID --thread <m
 
 export const RELOAD_USAGE = `  reload                         running daemon re-reads config.json (also SIGHUP): policy fields apply live,
                                  startup-bound fields are listed as restart_required; an invalid file changes nothing
+`;
+
+export const ONBOARDING_USAGE = `  onboarding [--reset]           show the first-run onboarding state; --reset makes the next conversation a first run again
+                                 (also repairs an unreadable state)
 `;
 
 export const DRAIN_USAGE = `  drain [--wait [--timeout <min>]] | --cancel
@@ -224,4 +229,4 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${AGY_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${DASHBOARD_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${AGY_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${DASHBOARD_USAGE}`;

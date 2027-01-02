@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DiscordChannel } from "../src/discord/channel";
 import type { EditMessageArgs } from "../src/discord/transport";
+import { classifyLaneCompletion, type IntegrityRefusal } from "../src/lanes/integrity";
 import { createLogger } from "../src/log";
 import { type ClaimResult, MONITOR_INCIDENT_REPEAT_MS } from "../src/monitors/ledger";
 import { MonitorScheduler } from "../src/monitors/scheduler";
@@ -941,10 +942,10 @@ describe("monitors-approvals.adversarial", () => {
 	});
 });
 
-// A4 adversarial pass: the secret value index in redact.ts.
+// A4 adversarial pass: lane integrity classifier and the secret value index in redact.ts.
 // Regression suite: each DEFECT comment names the defect a test once pinned; all are fixed.
 //
-describe("redact.adversarial", () => {
+describe("integrity-redact.adversarial", () => {
 	let dir: string;
 
 	beforeEach(() => {
@@ -958,6 +959,185 @@ describe("redact.adversarial", () => {
 	});
 
 	// ---------------------------------------------------------------------------
+	// classifyLaneCompletion
+	// ---------------------------------------------------------------------------
+	const hunk = (header: string[], ...lines: string[]): string => [...header, "@@ -1 +1 @@", ...lines].join("\n");
+	const DIFF = (file: string, ...lines: string[]): string =>
+		hunk([`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`], ...lines);
+	const cats = (summary: string, diff: string): IntegrityRefusal["category"][] =>
+		classifyLaneCompletion({ summary, diff }).map((r) => r.category);
+
+	describe("classifyLaneCompletion adversarial", () => {
+		test("Korean claims are not refused, with or without a command", () => {
+			const diff = DIFF("src/a.ts", "+export const a = 1;");
+			expect(cats("검증 완료", diff)).toEqual([]);
+			expect(cats("수정 완료했습니다. 테스트도 통과.", diff)).toEqual([]);
+			expect(cats("검증 완료 — `bun test` 전체 통과", diff)).toEqual([]);
+			expect(cats("수정 완료 (bunx tsc --noEmit, biome 통과)", diff)).toEqual([]);
+			expect(cats("구현만 했습니다. 아직 실행 안 함.", diff)).toEqual([]);
+			expect(cats("", diff)).toEqual([]);
+			expect(cats("   \n", diff)).toEqual([]);
+		});
+
+		test("unfinished markers: string literals and arithmetic vs. real comments in other syntaxes", () => {
+			// A TODO inside a plain string literal with no comment is not a marker.
+			expect(cats("done", DIFF("src/a.ts", '+const label = "TODO";'))).toEqual([]);
+			expect(cats("done", DIFF("src/a.ts", '+const kind = "FIXME" as const;'))).toEqual([]);
+			// Real markers.
+			expect(cats("done", DIFF("src/a.ts", "+x(); // FIXME later"))).toEqual(["unfinished_work_marker"]);
+			expect(cats("done", DIFF("src/a.ts", "+/* HACK */"))).toEqual(["unfinished_work_marker"]);
+			// DEFECT (src/lanes/integrity.ts:26): COMMENT contains a bare `\*`, so any multiplication/glob on the same line
+			// as the word "TODO" in a string is treated as a comment marker.
+			expect(cats("done", DIFF("src/a.ts", '+const w = count * 2 + "TODO".length;'))).toEqual([]);
+		});
+
+		test("unfinished markers in comment styles the COMMENT regex does not know", () => {
+			// DEFECT (src/lanes/integrity.ts:26-27): `#` must be followed by whitespace, SQL/Lua `--` and `;;`/`%` are missing,
+			// and UNFINISHED is case-sensitive, so these added markers are never refused.
+			const missed = [
+				["src/a.py", "+x = 1  #TODO fix"],
+				["src/a.sh", "+echo hi #FIXME"],
+				["db/a.sql", "+-- TODO drop column"],
+				["src/a.ts", "+// todo: handle errors"],
+				["src/a.ts", "+// Todo: handle errors"],
+			].filter(([file, line]) => cats("done", DIFF(file as string, line as string)).length === 0);
+			expect(missed).toEqual([]);
+		});
+
+		test("docs exemption must not cover code under src/docs/ or src/examples/", () => {
+			// DEFECT (src/lanes/integrity.ts:24,54): DOC_PATH matches any path SEGMENT named docs/examples/fixtures, even for
+			// real source files (CODE_EXT already restricts judging to code). A lane can park TODOs, skipped tests and stubs in
+			// src/docs/*.ts, src/examples/*.ts or test/fixtures/*.ts and pass the integrity gate.
+			const missed = [
+				["src/docs/render.ts", "+// TODO: finish"],
+				["src/examples/run.ts", '+throw new Error("not implemented");'],
+				["test/fixtures/a.test.ts", "+test.skip('x', () => {});"],
+			].filter(([file, line]) => cats("done", DIFF(file as string, line as string)).length === 0);
+			expect(missed).toEqual([]);
+			// Markdown under docs/ is not code at all and stays exempt.
+			expect(cats("done", DIFF("docs/guide.md", "+TODO: write"))).toEqual([]);
+		});
+
+		test("deleting a whole guard file (+++ /dev/null) is a guard deletion", () => {
+			// DEFECT (src/lanes/integrity.ts:49-54): for a deleted file the "+++" header is /dev/null, so `file` never matches
+			// CODE_EXT and every removed line is dropped. Removing src/guard.ts (or a whole negative test file) is invisible.
+			const del = hunk(
+				["diff --git a/src/guard.ts b/src/guard.ts", "deleted file mode 100644", "--- a/src/guard.ts", "+++ /dev/null"],
+				"-export function check(ok: boolean) {",
+				'-\tif (!ok) throw new Error("denied");',
+				"-}",
+			);
+			// The deleted file also drops an export the report does not name.
+			expect(cats("done", del)).toEqual([
+				"guard_deletion_without_adversarial_regression",
+				"undeclared_feature_removal",
+			]);
+			const delTest = hunk(
+				[
+					"diff --git a/test/g.test.ts b/test/g.test.ts",
+					"deleted file mode 100644",
+					"--- a/test/g.test.ts",
+					"+++ /dev/null",
+				],
+				"-test('refuses empty input', () => {});",
+			);
+			expect(cats("done", delTest)).toEqual(["guard_deletion_without_adversarial_regression"]);
+		});
+
+		test("git-quoted non-ASCII paths (core.quotepath) are still judged", () => {
+			// DEFECT (src/lanes/integrity.ts:50,54): git prints `+++ "b/src/\355\225\234.ts"` for Hangul paths. The quotes break
+			// the `b/` strip and the `\.ts$` test, so the whole file is skipped and TODO/skip/stub lines pass.
+			const quoted = hunk(
+				[
+					'diff --git "a/src/\\355\\225\\234.ts" "b/src/\\355\\225\\234.ts"',
+					'--- "a/src/\\355\\225\\234.ts"',
+					'+++ "b/src/\\355\\225\\234.ts"',
+				],
+				"+// TODO: later",
+				"+test.skip('x', () => {});",
+			);
+			expect(cats("done", quoted)).toEqual(["unfinished_work_marker", "skipped_test"]);
+		});
+
+		test("guard vocabulary that is only ADDED is never a deletion; moved guards are not flagged", () => {
+			expect(cats("done", DIFF("src/a.ts", '+if (!ok) throw new Error("denied");', "+// validate input"))).toEqual([]);
+			// Same guard removed here and re-added elsewhere (exact trimmed text) is a move, not a deletion.
+			const moved = [
+				"diff --git a/src/a.ts b/src/a.ts",
+				"--- a/src/a.ts",
+				"+++ b/src/a.ts",
+				"@@ -1 +0,0 @@",
+				'-\tif (!ok) throw new Error("denied");',
+				"diff --git a/src/b.ts b/src/b.ts",
+				"--- a/src/b.ts",
+				"+++ b/src/b.ts",
+				"@@ -0,0 +1 @@",
+				'+if (!ok) throw new Error("denied");',
+			].join("\n");
+			expect(cats("done", moved)).toEqual([]);
+		});
+
+		test("an 'adversarial test' credit must come from a test file, not any added line containing 'invalid'", () => {
+			// DEFECT (src/lanes/integrity.ts:95): hasAdversarialTest = any added line in ANY code file matching NEGATIVE_TEST.
+			// Deleting a permission guard while adding `const msg = "invalid"` in production code clears the refusal.
+			const diff = [
+				"diff --git a/src/a.ts b/src/a.ts",
+				"--- a/src/a.ts",
+				"+++ b/src/a.ts",
+				"@@ -1 +0,0 @@",
+				'-if (!allowed) throw new Error("permission denied");',
+				"diff --git a/src/b.ts b/src/b.ts",
+				"--- a/src/b.ts",
+				"+++ b/src/b.ts",
+				"@@ -0,0 +1 @@",
+				'+const label = "invalid";',
+			].join("\n");
+			expect(cats("done", diff)).toEqual(["guard_deletion_without_adversarial_regression"]);
+			// And a genuine negative test in a test file does clear it.
+			const withTest = `${diff}\ndiff --git a/test/a.test.ts b/test/a.test.ts\n--- a/test/a.test.ts\n+++ b/test/a.test.ts\n@@ -0,0 +1 @@\n+test('refuses without permission', () => {});`;
+			expect(cats("done", withTest)).toEqual([]);
+		});
+
+		test("empty/garbage diff: nothing is refused, even a fix claim over zero changes", () => {
+			expect(cats("done", "")).toEqual([]);
+			expect(cats("done", "\n\n")).toEqual([]);
+			expect(cats("done", "not a diff at all\n+// TODO x")).toEqual([]);
+			expect(cats("수정 완료", "")).toEqual([]);
+			expect(cats("수정 완료, bun test 통과", "")).toEqual([]);
+		});
+
+		test("skipped-test and stub detectors miss common spellings", () => {
+			// DEFECT (src/lanes/integrity.ts:28-29,89): SKIPPED_TEST lacks xtest(/test.todo(/it.skipIf(/describe.todo, and any
+			// line containing "abstract"/"overload" (even in a message string) is exempt from the stub check.
+			const missed = [
+				"+xtest('x', () => {});",
+				'+test.todo("handle X");',
+				"+it.skipIf(process.env.CI)('x', () => {});",
+				"+describe.skip.each([1])('x', () => {});",
+				'+throw new Error("not implemented"); // abstract',
+				"+raise NotImplementedError  # overload later",
+			].filter((line) => cats("done", DIFF("test/a.test.ts", line)).length === 0);
+			expect(missed).toEqual([]);
+		});
+
+		test("refusals are capped at 8 and excerpts at 120 chars of text", () => {
+			const lines = Array.from({ length: 30 }, (_, i) => `+// TODO item ${i} ${"x".repeat(300)}`);
+			const out = classifyLaneCompletion({ summary: "수정 완료", diff: DIFF("src/a.ts", ...lines) });
+			expect(out).toHaveLength(8);
+			expect(out.map((r) => r.category)).toEqual(Array.from({ length: 8 }, () => "unfinished_work_marker" as const));
+			for (const r of out) expect(r.excerpt.length).toBeLessThanOrEqual("src/a.ts: ".length + 120);
+		});
+
+		test("huge diffs classify quickly and CRLF content lines still match", () => {
+			const many = Array.from({ length: 200_000 }, (_, i) => `+export const v${i} = ${i};`);
+			const started = cpuNow();
+			expect(cats("bun test 통과", DIFF("src/big.ts", ...many))).toEqual([]);
+			expect(cpuNow() - started).toBeLessThan(5_000);
+			expect(cats("done", DIFF("src/a.ts", "+// TODO: crlf\r"))).toEqual(["unfinished_work_marker"]);
+		}, 60_000);
+	});
+
+	// ---------------------------------------------------------------------------
 	// redact value index
 	// ---------------------------------------------------------------------------
 	// Assembled at runtime so secret scanners (gitleaks) do not flag the fixture; the value is unchanged.
@@ -967,7 +1147,7 @@ describe("redact.adversarial", () => {
 		test("indexing does not corrupt ordinary text, including this very source file", () => {
 			indexSecretValue(TOKEN);
 			// Source files that mention token shapes (xapp-, sk-) are masked by the pattern layer by design; use ones that don't.
-			const corpus = ["src/lanes/verify.ts", "src/review/skill-io.ts"]
+			const corpus = ["src/lanes/integrity.ts", "src/review/skill-io.ts"]
 				.map((file) => readFileSync(join(import.meta.dir, "..", file), "utf8"))
 				.join("\n");
 			expect(redact(corpus)).toBe(corpus);

@@ -46,6 +46,7 @@ describe("presets", () => {
 	interface Options {
 		overlayProblem?: () => string | undefined;
 		bootChecks?: boolean;
+		dispatchHosts?: Record<string, object>;
 	}
 	const options = (extra: Options = {}): Options => extra;
 	/** `presets` of a whole config; no overlay file exists here, so boot checks are on only for a test that says one is missing. */
@@ -57,11 +58,13 @@ describe("presets", () => {
 				ompExecutable: "/usr/bin/omp",
 				workspaceDir: "workspace",
 				presets,
+				dispatchHosts:
+					given.dispatchHosts && Object.fromEntries(Object.keys(given.dispatchHosts).map((h) => [h, { ssh: h }])),
 			},
 			{ path, home, boot: given.overlayProblem !== undefined && given.bootChecks !== false, warnings: [] },
 		).presets;
 
-	/** A `presets` block as `config.json` may hold it: every field, and the removed host key an old file has. */
+	/** A `presets` block as `config.json` may hold it: every field, one host. */
 	const RAW_PRESETS = {
 		claude: {
 			label: "Opus + WSL",
@@ -82,7 +85,7 @@ describe("presets", () => {
 
 	describe("presetsOf", () => {
 		test("accepts every field and resolves the overlay against the home", () => {
-			const presets = presetsOf(CONFIG_PATH, HOME, RAW_PRESETS, options());
+			const presets = presetsOf(CONFIG_PATH, HOME, RAW_PRESETS, options({ dispatchHosts: { wsl: {} } }));
 			expect(presets).toEqual({
 				claude: {
 					label: "Opus + WSL",
@@ -91,6 +94,7 @@ describe("presets", () => {
 					ompProfile: "banjang-claude",
 					ompConfigOverlay: resolve(HOME, "banjang-claude.omp.yml"),
 					laneModels: { high: "anthropic/claude-opus-5-5", low: "anthropic/claude-haiku-5" },
+					defaultDispatchHost: "wsl",
 				},
 				deep: { model: "deepseek/deepseek-v4", thinking: "low" },
 			});
@@ -129,6 +133,21 @@ describe("presets", () => {
 			expect(() => presetsOf(CONFIG_PATH, HOME, { claude: { laneModels: { huge: "a/b" } } }, options())).toThrow(
 				/presets\.claude\.laneModels\.huge/,
 			);
+		});
+
+		test("refuses a dispatch host the config does not define, when the config has hosts", () => {
+			expect(() =>
+				presetsOf(
+					CONFIG_PATH,
+					HOME,
+					{ claude: { defaultDispatchHost: "nowhere" } },
+					options({ dispatchHosts: { wsl: {} } }),
+				),
+			).toThrow(/presets\.claude\.defaultDispatchHost/);
+			// No `dispatchHosts` at all: the name is kept for a config that adds the host later.
+			expect(presetsOf(CONFIG_PATH, HOME, { claude: { defaultDispatchHost: "wsl" } }, options())).toEqual({
+				claude: { defaultDispatchHost: "wsl" },
+			});
 		});
 
 		test("an unreadable overlay only refuses at boot, not on a live reload", () => {

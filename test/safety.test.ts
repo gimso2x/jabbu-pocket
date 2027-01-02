@@ -799,7 +799,8 @@ describe("host tools", () => {
 			originKey,
 			channels: registryOf(port(transport)),
 			broker: approvalBroker(transport, timers),
-			dispatchTool: buildDispatchTool({ originKey, ompExecutable: "/omp", log: quietLog(), homeDir, workspaceDir }),
+			dispatchTool: (approve) =>
+				buildDispatchTool({ originKey, ompExecutable: "/omp", log: quietLog(), homeDir, workspaceDir, approve }),
 			log: quietLog(),
 			homeDir,
 			workspaceDir,

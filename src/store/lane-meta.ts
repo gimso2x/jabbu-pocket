@@ -223,6 +223,12 @@ export interface LaneMeta {
 	claim?: LaneClaim;
 	/** The latest `claimedAt` any claim of this lane got (kept after the claim is dropped): the next one is later, so it names one claim. */
 	lastClaimedAt?: number;
+	/**
+	 * The integrity verdict the owner approved last. `evidence` counts the lines the card asked about (hash → times); a
+	 * later claim that shows nothing beyond them is not asked again. Without it (a diff that was not read whole, or a
+	 * record of an older release) only the same commit with the same refusals is covered.
+	 */
+	integrityApproval?: { sha: string; fingerprint: string; at: number; evidence?: Record<string, number> };
 	/** Full sha recorded when the claim was verified and the lane closed. */
 	sha?: string;
 	/** What the root / status messages currently show (reconciled on every tick); a borrowed thread has no root. */
@@ -305,8 +311,8 @@ export interface LaneMeta {
 	pausedFrom?: Exclude<LaneStatus, "paused" | "closed">;
 	/** When the pause began; the key that keeps the held-work warning and the held-message notice to one each. */
 	pausedAt?: number;
-	/** How the pause was asked: an owner message, the ⏸ button or a terminal attach (rows of older releases may hold another word: an owner's hold). */
-	pausedBy?: "owner-message" | "button" | "attach";
+	/** How the pause was asked: an owner message, the ⏸ button, a terminal attach, or the code (unanswered integrity card). */
+	pausedBy?: "owner-message" | "button" | "attach" | "integrity-unanswered";
 	/** The lane's session is handed to a terminal omp (`jabbu-pocket lanes attach`); absent otherwise. */
 	attach?: LaneAttach;
 	/** Terminal hand-back session files the owner picks one from (index 0 = the attached file, pinned) and whether the pick resumes. */

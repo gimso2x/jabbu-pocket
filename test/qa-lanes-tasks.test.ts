@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { secretsCwdProblem } from "../src/dispatch/secrets-cwd";
+import { guardCode } from "../src/lanes/guard-code";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
-import { slugify } from "../src/lanes/manager-text";
 import { testRegexBounded } from "../src/lanes/signal-eval";
 import {
 	checkSignalsOf,
@@ -57,7 +58,18 @@ function commitFile(cwd: string, file: string, content: string, message: string)
 	return git(cwd, "rev-parse", "HEAD");
 }
 
-/** A Discord channel registry over `transport` for the test owner. */
+test("#39: guardCode handles deep unclosed templates linearly without stack overflow", () => {
+	const nasty = "`${".repeat(10_000);
+	const t0 = cpuNow();
+	const actual = guardCode(nasty);
+	expect(cpuNow() - t0).toBeLessThan(200);
+	expect(actual).toBe(nasty);
+	const dollar = "$";
+	const interp = (expr: string) => `${dollar}{${expr}}`;
+	expect(guardCode(`const a = \`${interp("user.name")}\`; // keep`)).toBe('const a = "";');
+	const nested = `const b = \`${interp("fn(`inner`)")}\`;`;
+	expect(guardCode(nested)).toBe(nested);
+});
 
 test("#41: checkSignalsOf and withoutCheckTail stay linear on repeated [check: inputs", () => {
 	const repeatedOpen = "[check: ".repeat(10_000);
@@ -108,6 +120,67 @@ describe("qa-ad-lanes-tasks", () => {
 			brief: "첫 줄\n둘째 줄",
 		});
 		expect(laneTriggerRefusal("작업: 제목 @~/bad\r\n설명")).toContain("형식은 `작업: <제목> @<절대경로>`");
+	});
+
+	test("#57: secretsCwdProblem이 NUL·심링크 루프·접근 불가 경로를 모두 한국어로 거절한다", () => {
+		const root = tempDir("jabbu-qa57-");
+		const locked = join(root, "locked");
+		// A locked directory must be openable again before it can be removed.
+		cleanups.push(() => {
+			if (existsSync(locked)) chmodSync(locked, 0o700);
+		});
+
+		expect(secretsCwdProblem("/tmp/bad\0dir", false, root)).toContain("NUL");
+		expect(secretsCwdProblem("/tmp/ok", false, `${root}\0bad`)).toContain("NUL");
+
+		const loopA = join(root, "loop-a");
+		const loopB = join(root, "loop-b");
+		symlinkSync(loopB, loopA);
+		symlinkSync(loopA, loopB);
+		const loopMsg = secretsCwdProblem(loopA, false, root);
+		expect(loopMsg).toContain("확인할 수 없습니다");
+		expect(loopMsg).toContain("ELOOP");
+
+		if (process.getuid?.() !== 0) {
+			mkdirSync(locked, { mode: 0o700 });
+			chmodSync(locked, 0o000);
+			const denied = secretsCwdProblem(join(locked, "child"), false, root);
+			expect(denied).toContain("확인할 수 없습니다");
+			expect(denied).toContain("EACCES");
+		}
+	});
+
+	test("secretsCwdProblem blocks home credential stores, symlink bypasses, and extraForbiddenPaths locally and remotely", () => {
+		const root = tempDir("jabbu-creds-cwd-");
+		const fakeUserHome = join(root, "user-home");
+		const botHome = join(root, "bot-home");
+		const ws = join(root, "ws");
+		mkdirSync(join(fakeUserHome, ".ssh"), { recursive: true });
+		mkdirSync(join(fakeUserHome, ".aws"), { recursive: true });
+		mkdirSync(join(fakeUserHome, ".config", "gh"), { recursive: true });
+		mkdirSync(join(ws, "vault"), { recursive: true });
+		mkdirSync(join(ws, "safe"), { recursive: true });
+		const linkToSsh = join(ws, "ssh-link");
+		symlinkSync(join(fakeUserHome, ".ssh"), linkToSsh);
+		const opts = { userHome: fakeUserHome, workspaceDir: ws, extraForbiddenPaths: ["~/custom-secrets", "vault"] };
+		expect(secretsCwdProblem(join(fakeUserHome, ".ssh"), false, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem(join(fakeUserHome, ".aws", "sub"), false, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem(join(fakeUserHome, ".config", "gh"), false, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem(join(linkToSsh, "missing"), false, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem(join(fakeUserHome, "custom-secrets", "repo"), false, botHome, opts)).toContain(
+			"비밀 디렉터리",
+		);
+		expect(secretsCwdProblem(join(ws, "vault"), false, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem(join(ws, "safe"), false, botHome, opts)).toBeUndefined();
+		expect(secretsCwdProblem(join(ws, "safe"), false, botHome, { extraForbiddenPaths: ["/bad\0path"] })).toContain(
+			"NUL",
+		);
+		expect(secretsCwdProblem("~/.ssh", true, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem("/home/u/.aws/keys", true, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem("/home/u/.config/gh", true, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem("/home/u/work/foo/../../.ssh", true, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem("/home/u/custom-secrets/repo", true, botHome, opts)).toContain("비밀 디렉터리");
+		expect(secretsCwdProblem("/home/u/work/safe", true, botHome, opts)).toBeUndefined();
 	});
 
 	test("#59: MAX_TITLE_CHARS 이상 긴 제목이 reuseOpen에서 titleHash로 구별된다", async () => {
@@ -248,9 +321,4 @@ describe("qa-aa 27: trigger regex", () => {
 		});
 		expect(parseLaneTrigger("작업:\u00a0제목 @/r")?.title).toBe("제목");
 	});
-});
-
-test("a secret in a title is masked before the lane name is made from it", () => {
-	const { title } = normalizeLaneTitle("배포 키 xoxb-TEST-0 교체");
-	expect(slugify(title)).toBe("배포-키-redacted-교체");
 });

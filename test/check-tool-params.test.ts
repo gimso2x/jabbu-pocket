@@ -406,7 +406,7 @@ describe("check-tool-params 규칙", () => {
 	test("현재 저장소의 호스트 도구 정의는 모두 통과한다", () => {
 		const report = scanToolParams(REPO_ROOT);
 		expect(report.issues).toEqual([]);
-		expect(report.tools.length).toBeGreaterThanOrEqual(13);
+		expect(report.tools.length).toBeGreaterThanOrEqual(15);
 		const progress = report.tools.find((tool) => tool.name === "jabbu_lane_progress");
 		expect(progress?.schemaKeys).toContain("recommend");
 		expect(progress?.readKeys).toContain("reversible");

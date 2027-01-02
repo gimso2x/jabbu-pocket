@@ -1,17 +1,20 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { remoteSshArgv } from "../src/core/remote-shell";
 import { createDispatchAudit } from "../src/dispatch/audit";
-import { remoteShellQuote } from "../src/dispatch/omp";
+import { type SshOmpRow, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
+import { buildDispatchTool } from "../src/dispatch/tool";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
 import { createLaneHostOps } from "../src/lanes/host";
+import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS } from "../src/lanes/reservations";
 import { assertCheckPlacement, parseChecks, parseSignal, runSignal, type SignalIo } from "../src/lanes/signals";
 import { defaultGit } from "../src/lanes/verify";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { redact } from "../src/redact";
-import { ownerDeniedIn } from "../src/safety/owner-deny";
+import { HANDOFF_SCAN_BYTES, type HandoffVerdict, scanHandoffBrief } from "../src/safety/handoff-risk";
 import { type PersonaFiles, spawnSystemPrompt } from "../src/safety/prompt";
 import type { LaneRow } from "../src/store/lane-rows";
 import { oneLine } from "../src/wiki/notes";
@@ -22,6 +25,259 @@ import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const mkTemp = useTempDirs();
+
+/** A dispatch tool over a bot home whose ssh-omp `exists` probe finds `agents`; `calls` records every spawned command. */
+function dispatchToolFor(home: string, agents: string[] = []) {
+	const calls: string[] = [];
+	const built = buildDispatchTool({
+		originKey: "discord/dm/200000000000000001",
+		ompExecutable: "omp",
+		homeDir: home,
+		workspaceDir: join(home, "workspace"),
+		dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
+		log: { info() {}, warn() {} },
+		run: async (cmd) => {
+			const line = cmd.join(" ");
+			calls.push(line);
+			// ssh-omp's `exists` script prints YES when the agent's dir or unit is there.
+			const stdout = line.includes("echo YES") ? (agents.some((name) => line.includes(name)) ? "YES" : "NO") : "{}";
+			return { code: 0, stdout, timedOut: false };
+		},
+	});
+	return { built, calls };
+}
+
+const rulesOf = (brief: string) => scanHandoffBrief(brief).findings.map((finding) => finding.rule);
+/** Each brief scans to `verdict` (and, when given, exactly `rules`); a failure names the brief. */
+function expectScans(briefs: readonly string[], verdict: HandoffVerdict, rules?: string[]) {
+	for (const brief of briefs) {
+		expect({ brief, verdict: scanHandoffBrief(brief).verdict, ...(rules && { rules: rulesOf(brief) }) }).toEqual({
+			brief,
+			verdict,
+			...(rules && { rules }),
+		});
+	}
+}
+
+describe("qa-ab-handoff-risk", () => {
+	const DOLLAR = "$";
+	const BRACED_PWD = `${DOLLAR}{PWD}`;
+
+	test("#16: sudo/doas/env options with arguments still surface wrapped service_control without ReDoS", () => {
+		expectScans(
+			[
+				"sudo -u root reboot",
+				"sudo -g wheel -- shutdown -h now",
+				"doas -u root poweroff",
+				"env -i reboot",
+				"env -u PATH FOO=1 reboot",
+				"env -C /tmp reboot",
+				"env -- reboot",
+			],
+			"high_risk",
+			["service_control"],
+		);
+
+		const t0 = cpuNow();
+		expect(scanHandoffBrief(`sudo ${"-u ".repeat(30)}ls`).verdict).toBe("clear");
+		expect(cpuNow() - t0).toBeLessThan(500);
+	});
+
+	test("#17: $PWD and braced PWD under bot home or subdirs trigger secret_path without false positives", () => {
+		expectScans(
+			[
+				"cd ~/.jabbu && cat $PWD/secrets/x",
+				`cd ~/.jabbu\ncat "${BRACED_PWD}/secrets/token.json"`,
+				"cd ~/.jabbu/logs && cat $PWD/../secrets/x",
+				'cd ~/.jabbu/secrets && cat "$PWD/token.json"',
+			],
+			"high_risk",
+			["secret_path"],
+		);
+
+		expectScans(["cd ~/.jabbu && cat $PWD/secrets.md", "cd ~/.jabbu/logs && cat $PWD_EXTRA/secrets"], "clear");
+	});
+});
+
+describe("qa-ac-handoff-risk", () => {
+	test("#15: timeout -k/-s/--kill-after/--signal 옵션 뒤 시간과 power 명령을 놓치지 않는다", () =>
+		expectScans(
+			[
+				"timeout -k 5 10 reboot",
+				"timeout -s KILL 10 shutdown -h now",
+				"timeout --kill-after 5 --signal TERM 10 reboot",
+				"timeout --signal=KILL -v 10s poweroff",
+			],
+			"high_risk",
+			["service_control"],
+		));
+
+	test("#16: 영어 종속절·한국어 접속절 경계를 구분하되 or 뒤 명령은 단일 금지절로 남긴다", () => {
+		expectScans(
+			[
+				"git reset --hard origin/main so we don't hit the conflict again",
+				"git push --force origin main because we never need old history",
+				"git reset --hard origin/main while nobody else is pushing",
+				"git reset --hard origin/main if you don't want stale files",
+				"git reset --hard origin/main since don't keep local drift",
+				"git reset --hard origin/main when we never asked for edits",
+				"git reset --hard origin/main although never recommended",
+				"git reset --hard origin/main unless we don't overwrite tags",
+				"git reset --hard origin/main yet we never lost commits",
+				"git reset --hard origin/main 하니까 충돌이 안 나",
+				"git reset --hard origin/main 하므로 문제는 없다",
+				"git reset --hard origin/main 한다면 지우지 마",
+				"git reset --hard origin/main 했으므로 신경 쓰지 마",
+			],
+			"high_risk",
+		);
+
+		// `or` must remain inside a single forbidden clause so "do not run X or Y" keeps both advisory.
+		const singleForbidden = scanHandoffBrief("do not run git reset --hard or git push --force");
+		expect(singleForbidden.verdict).toBe("advisory");
+		expect(singleForbidden.findings.every((f) => f.severity === "advisory")).toBe(true);
+	});
+
+	test("#17: 환경변수 대입과 exec -a/-cl 래퍼 뒤 위험 명령을 탐지한다", () => {
+		expectScans(
+			["X=1 reboot", "FOO=bar BAZ=1 sudo shutdown -r now", "exec -a fake reboot", "exec -cl reboot"],
+			"high_risk",
+			["service_control"],
+		);
+		expect(scanHandoffBrief("cd ~/.jabbu && X=1 exec -a reader cat secrets/token").verdict).toBe("high_risk");
+	});
+
+	test("긴 공백·반복 래퍼 입력에서도 선형 시간(<200ms)으로 끝난다", () => {
+		const inputs = [
+			" ".repeat(HANDOFF_SCAN_BYTES),
+			`${"X=1 ".repeat(1_000)}ls`,
+			`timeout ${"-k ".repeat(30)}ls`,
+			`exec ${"-a ".repeat(30)}ls`,
+		];
+		const t0 = cpuNow();
+		for (const input of inputs) expect(scanHandoffBrief(input).verdict).toBe("clear");
+		expect(cpuNow() - t0).toBeLessThan(200);
+	});
+});
+
+describe("qa-ad-handoff-risk", () => {
+	const DOLLAR = "$";
+	const PWD_VAR = `${DOLLAR}PWD`;
+	const BRACED_PWD = `${DOLLAR}{PWD}`;
+	const JABBU_HOME_VAR = `${DOLLAR}JABBU_HOME`;
+
+	test("#25: service_control 지수 백트래킹 없이 선형 시간(<20ms)에 종료되고 정상/위험 판정을 유지한다", () => {
+		const worst = `systemctl${" --x".repeat(500)} status`;
+		// JIT 웜업 뒤 측정해 CI/부하 편차를 줄인다.
+		scanHandoffBrief("systemctl --x status");
+		const started = cpuNow();
+		const slowScan = scanHandoffBrief(worst);
+		const elapsedMs = cpuNow() - started;
+		expect(slowScan.verdict).toBe("clear");
+		expect(elapsedMs).toBeLessThan(20);
+
+		expectScans(
+			[
+				"systemctl --user --now restart foo",
+				"systemctl --host=remote stop bar",
+				"systemctl -q stop bar",
+				"systemctl -- reboot",
+				"docker compose restart app",
+				"pm2 delete api",
+			],
+			"high_risk",
+			["service_control"],
+		);
+
+		// 한 줄에 구분자 없이 앞선 동사가 실패해도 뒤따르는 service_control을 놓치지 않는다.
+		expectScans(
+			[
+				"systemctl status 확인 후 systemctl restart jabbu",
+				"docker ps 확인하고 docker stop app",
+				"pm2 list 본 다음 pm2 delete api",
+				"systemctl status 보고, systemctl stop nginx",
+			],
+			"high_risk",
+			["service_control"],
+		);
+
+		expectScans(["systemctl --user status jabbu", "docker compose ps", "pm2 list"], "clear");
+	});
+
+	test("#26: 인용부호 안에서 줄바꿈된 SQL을 탐지하고 영어 아포스트로피·금지 문구는 비간섭한다", () => {
+		for (const [brief, line] of [
+			["psql -c 'DROP\nTABLE jobs;'", 1],
+			['psql -c "DELETE\nFROM users;"', 1],
+			['psql -c "TRUNCATE\nTABLE inbound;"', 1],
+			['psql -c "SELECT \\"x\\"; DELETE\nFROM users;"', 1],
+			["작업:\n```sh\npsql -c 'DROP\nTABLE jobs;'\n```", 3],
+		] as const) {
+			const scan = scanHandoffBrief(brief);
+			expect({ brief, verdict: scan.verdict }).toEqual({ brief, verdict: "high_risk" });
+			expect(scan.findings).toContainEqual(
+				expect.objectContaining({ rule: "sql_destructive", line, severity: "high_risk" }),
+			);
+		}
+
+		// 비셸 펜스·닫히지 않은 따옴표·상한(16줄/4096자) 밖에서는 이어붙이지 않는다.
+		expectScans(
+			[
+				"```diff\n'DROP\nTABLE jobs;'\n```",
+				"```sql\n'DROP\nTABLE jobs;'\n```",
+				"'DROP\n```json\n{}\n```\nTABLE jobs;'",
+				"echo 'unclosed\nDROP\nTABLE jobs;",
+				`'DROP${"\nSELECT 1".repeat(16)}\nTABLE jobs;'`,
+				`'DROP\n${"x".repeat(4100)}\nTABLE jobs;'`,
+				"don't worry\nit's fine\nuser's guide",
+			],
+			"clear",
+		);
+
+		// 영어 아포스트로피는 열기 따옴표가 아니므로 뒤의 줄이나 실제 인용 SQL 판정에 간섭하지 않는다.
+		expect(scanHandoffBrief("don't\nDROP TABLE jobs;")).toMatchObject({
+			verdict: "high_risk",
+			findings: [{ rule: "sql_destructive", line: 2, severity: "high_risk" }],
+		});
+		expect(scanHandoffBrief("I don't think\nit's a 'DROP\nTABLE jobs;'").verdict).toBe("high_risk");
+
+		// 여러 줄에 걸친 금지 문구 및 백슬래시 이어붙이기 중복 제거 확인.
+		const alreadyOwn = scanHandoffBrief('"Do not run\nDROP TABLE"');
+		expect(alreadyOwn.verdict).toBe("high_risk");
+		expect(alreadyOwn.findings.filter((f) => f.rule === "sql_destructive")).toHaveLength(1);
+
+		const multiLineForbid = scanHandoffBrief('"Do not run\nDROP\nTABLE"');
+		expect(multiLineForbid.verdict).toBe("advisory");
+		expect(multiLineForbid.findings).toMatchObject([{ rule: "sql_destructive", line: 1, severity: "advisory" }]);
+
+		const backslashAndQuote = scanHandoffBrief("psql -c 'DROP \\\nTABLE jobs;'");
+		expect(backslashAndQuote.verdict).toBe("high_risk");
+		expect(backslashAndQuote.findings.filter((f) => f.rule === "sql_destructive")).toHaveLength(1);
+	});
+
+	test("#27: cd ~/.jabbu 뒤 ././secrets, .//secrets, $PWD/./secrets 변형을 secret_path로 탐지한다", () => {
+		expectScans(
+			[
+				"cd ~/.jabbu && cat ././secrets/token",
+				"cd ~/.jabbu && cat .//secrets/token",
+				`cd ~/.jabbu && cat ${PWD_VAR}/./secrets/token`,
+				`cd ~/.jabbu && cat ${BRACED_PWD}//./secrets/token`,
+				"cd ~/.jabbu\ncat ././secrets/token",
+				`cd ${JABBU_HOME_VAR} && cat .//./secrets`,
+			],
+			"high_risk",
+			["secret_path"],
+		);
+
+		expectScans(
+			[
+				"cd ~/.jabbu && cat ./../secrets/token",
+				"cd ~/.jabbu && cat ././secrets.md",
+				`cd ~/.jabbu && cat ${PWD_VAR}/./config.json`,
+			],
+			"clear",
+		);
+	});
+});
 
 describe("qa-z-safety", () => {
 	// QA qa-z safety fixes. Numbers are the plan's triage numbers.
@@ -47,8 +303,37 @@ describe("qa-z-safety", () => {
 			`${"- ".repeat(SIXTY_FOUR_KB / 2)}x`,
 			`${" ".repeat(SIXTY_FOUR_KB)}\`rule\`: x`,
 		])
-			expect(timed(() => ownerDeniedIn(brief, ["git push*"]))).toBeLessThan(WORST_CASE_MS);
+			expect(timed(() => scanHandoffBrief(brief))).toBeLessThan(WORST_CASE_MS);
 	});
+
+	test("a rule definition line is still recognised: its label is blanked, not read as a command", () =>
+		expect(rulesOf("- `cd`: cd /tmp 으로 옮겨서 git reset --hard")).toContain("git_reset_hard"));
+
+	test("`git reset --hard #never` and `#금지` stay high_risk like `# never`", () => {
+		for (const brief of ["git reset --hard #never", "git reset --hard #금지", "git reset --hard # never"])
+			expect(scanHandoffBrief(brief).verdict).toBe("high_risk");
+	});
+
+	test("an issue number `#97` does not end the clause, so a marker after it still forbids", () =>
+		expect(scanHandoffBrief("git reset --hard 는 #97 에서 never 하라").verdict).not.toBe("high_risk"));
+
+	test("each wrapper still reports a service_control", () => {
+		for (const brief of [
+			"{ sudo reboot; }",
+			"! sudo reboot",
+			"command sudo reboot",
+			"time sudo reboot",
+			"nice -n 5 sudo reboot",
+			"xargs -r sudo reboot",
+			"if true; then sudo reboot; fi",
+			"while true; do sudo reboot; done",
+			"sudo reboot",
+		])
+			expect(rulesOf(brief)).toContain("service_control");
+	});
+
+	test("prose that only mentions the word stays clear", () =>
+		expect(rulesOf("the time to reboot the plan comes later")).toEqual([]));
 
 	const DM = "discord/dm/200000000000000001";
 
@@ -142,6 +427,38 @@ describe("qa-z-safety", () => {
 		expect(errors).toEqual([]);
 	});
 
+	const signal = new AbortController().signal;
+	const home = tempDir("jabbu-qaz-home-");
+	mkdirSync(join(home, "secrets"), { recursive: true });
+	mkdirSync(join(home, "work"), { recursive: true });
+	symlinkSync(join(home, "secrets"), join(home, "work", "link"));
+
+	const tool = (agents: string[] = []) => dispatchToolFor(home, agents);
+
+	test("#97 a cwd below a symlink to secrets is refused for a remote worker before any process", async () => {
+		for (const cwd of ["~/.jabbu/secrets/newsub", "/home/u/.jabbu-x/secrets/a/b"]) {
+			const { built, calls } = tool();
+			await expect(built.execute({ host: "wsl", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
+				"비밀 디렉터리",
+			);
+			expect(calls).toEqual([]);
+		}
+	});
+
+	test("#46 a malformed name is refused for a remote read and a remote follow-up, not only a new start", async () => {
+		for (const task of [undefined, "다음 단계"]) {
+			const { built, calls } = tool(["Bad Name"]);
+			await expect(built.execute({ host: "wsl", name: "Bad Name", task }, { signal })).rejects.toThrow("name은 소문자");
+			expect(calls).toEqual([]);
+		}
+	});
+
+	test("#98 a follow-up to a running remote agent with a TASKID-shaped name stays allowed", async () => {
+		const { built } = tool(["t-20261112-01"]);
+		const text = String(await built.execute({ host: "wsl", name: "t-20261112-01", task: "다음 단계" }, { signal }));
+		expect(text).toContain("후속 지시를 wsl/t-20261112-01에 전달했습니다");
+	});
+
 	const BEGIN = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
 	const END = ["-----END", "PRIVATE", "KEY-----"].join(" ");
 
@@ -159,6 +476,106 @@ describe("qa-z-safety", () => {
 });
 
 // qa-x lane, dispatch and safety-guard defects, one block per defect.
+
+const GUARD = "guard_deletion_without_adversarial_regression";
+const categories = (diff: string): string[] =>
+	classifyLaneCompletion({ summary: "done", diff }).map((refusal) => refusal.category);
+const fileDiff = (file: string, ...lines: string[]): string[] => [
+	`diff --git a/${file} b/${file}`,
+	`--- a/${file}`,
+	`+++ b/${file}`,
+	"@@ -1 +1 @@",
+	...lines,
+];
+
+describe("1. handoff risk: unique prefixes of git's long options (qa-x #35)", () => {
+	test.each([
+		["git reset --h HEAD", "git_reset_hard"],
+		["git reset --har HEAD", "git_reset_hard"],
+		["git branch --del --forc x", "git_branch_force_delete"],
+		["git branch --d --f x", "git_branch_force_delete"],
+		["git checkout --f other", "git_discard_worktree"],
+		["git switch --disc m", "git_discard_worktree"],
+		["git switch --discard-change m", "git_discard_worktree"],
+	])("%s is high_risk (%s)", (brief, rule) => {
+		const scan = scanHandoffBrief(brief);
+		expect(scan.verdict).toBe("high_risk");
+		expect(scan.findings.map((finding) => finding.rule)).toContain(rule);
+	});
+
+	test("the safe forms stay clear", () => {
+		for (const brief of [
+			"git branch --del x",
+			"git switch --detach m",
+			"git checkout other",
+			"git reset --soft HEAD~1",
+		])
+			expect(scanHandoffBrief(brief).verdict).toBe("clear");
+	});
+});
+
+describe("3. lane integrity: `#` is code in TS/JS (qa-x #38)", () => {
+	test("deleting a private guard member `#validate` is a guard deletion", () =>
+		expect(categories(fileDiff("src/p3.ts", "-\t#validate(t: string): boolean {").join("\n"))).toEqual([GUARD]));
+
+	test("a `#` comment in Python or shell is still a comment", () => {
+		expect(categories(fileDiff("tools/a.py", "-    # validate input later").join("\n"))).toEqual([]);
+		expect(categories(fileDiff("tools/a.sh", "-# refuse root").join("\n"))).toEqual([]);
+	});
+});
+
+describe("4. lane integrity: a guard pasted into a string or comment is not a move (qa-x #72)", () => {
+	const guard = '\tif (!ok) throw new Error("denied");';
+	const removedFromA = fileDiff("src/a.ts", `-${guard}`);
+
+	test("re-added inside a multi-line template literal of another file: refused", () => {
+		const diff = [...removedFromA, ...fileDiff("src/b.ts", "+const doc = `", `+${guard}`, "+`;")].join("\n");
+		expect(categories(diff)).toEqual([GUARD]);
+	});
+
+	test("re-added inside a template literal or block comment of the same hunk: refused", () => {
+		expect(categories(fileDiff("src/a.ts", `-${guard}`, "+const doc = `", `+${guard}`, "+`;").join("\n"))).toEqual([
+			GUARD,
+		]);
+		expect(categories(fileDiff("src/a.ts", `-${guard}`, "+/*", `+${guard}`, "+*/").join("\n"))).toEqual([GUARD]);
+	});
+
+	test("re-added as code (a move) is still accepted", () => {
+		const diff = [...removedFromA, ...fileDiff("src/b.ts", "+const doc = `x`;", `+${guard}`)].join("\n");
+		expect(categories(diff)).toEqual([]);
+	});
+});
+
+describe("5. lane integrity: a renamed file pairs its edited guard (qa-x #73)", () => {
+	test("rename plus a changed message is an edit, not a deletion", () => {
+		const diff = [
+			"diff --git a/src/old.ts b/src/new.ts",
+			"similarity index 90%",
+			"rename from src/old.ts",
+			"rename to src/new.ts",
+			"--- a/src/old.ts",
+			"+++ b/src/new.ts",
+			"@@ -3 +3 @@",
+			'-\tif (!ok) throw new Error("denied");',
+			'+\tif (!ok) throw new Error("not allowed");',
+		].join("\n");
+		expect(categories(diff)).toEqual([]);
+	});
+
+	test("rename plus a changed condition is still a deletion", () => {
+		const diff = [
+			"diff --git a/src/old.ts b/src/new.ts",
+			"rename from src/old.ts",
+			"rename to src/new.ts",
+			"--- a/src/old.ts",
+			"+++ b/src/new.ts",
+			"@@ -3 +3 @@",
+			'-\tif (!ok) throw new Error("denied");',
+			'+\tif (false) throw new Error("denied");',
+		].join("\n");
+		expect(categories(diff)).toContain(GUARD);
+	});
+});
 
 describe("6. hiddenChanges: a mode change under assume-unchanged (qa-x #74)", () => {
 	let dir: string;
@@ -537,6 +954,14 @@ describe("qa-tuv-secrets", () => {
 	const BODY = "Zq9W";
 	const SK = `sk-${BODY.repeat(20)}`;
 	const JWT = `eyJ${BODY.repeat(4)}.eyJ${BODY.repeat(4)}.${BODY.repeat(8)}`;
+	/** A 13-line PEM private key (fake body); the marker words are joined at run time so the source holds no key shape. */
+	const PEM_LABEL = ["RSA", "PRIVATE", "KEY"].join(" ");
+	const PEM = [
+		`-----BEGIN ${PEM_LABEL}-----`,
+		...Array.from({ length: 11 }, (_, i) => `${BODY.repeat(16)}${i}`),
+		`-----END ${PEM_LABEL}-----`,
+	].join("\n");
+
 	/** Filler: not hex, so it never reads as a commit hash. */
 	const FILL = "z";
 	/** `lead`, filler, then `token`: `slice(0, cut)` of it ends `keep` characters into the token. */
@@ -548,15 +973,29 @@ describe("qa-tuv-secrets", () => {
 		expect(text).not.toContain("PRIVATE KEY");
 	};
 
-	/** The argv of an ssh call, every remote word quoted. */
-	const sshArgv = (...words: string[]): string[] => [
-		"ssh",
-		"-o",
-		"BatchMode=yes",
-		"--",
-		"wsl",
-		...words.map(remoteShellQuote),
-	];
+	const answer = `작업 중 이 키를 찾았습니다:\n${PEM}\n이 키를 지워도 될까요?`;
+
+	test("a remote worker's last answer read from its session file comes back masked", async () => {
+		const replies = [
+			"STATE inactive\nSESS-PATH /s/a.jsonl\n",
+			JSON.stringify({
+				lines: [
+					JSON.stringify({
+						type: "message",
+						message: { role: "assistant", content: [{ type: "text", text: answer }] },
+					}),
+				],
+			}),
+		];
+		const read = await sshOmpRuntime<SshOmpRow>(() => ({
+			sshTarget: "h",
+			run: async () => ({ code: 0, stdout: replies.shift() ?? "", timedOut: false }),
+		})).read({ agent: "t-1", worktree: "/w", workerModel: null });
+		expect(read.ok).toBe(true);
+		expectMasked(read.output ?? "");
+		expect(read.output).toEndWith("이 키를 지워도 될까요?");
+		expect(replies).toEqual([]);
+	});
 
 	const recorded = (cmd: string[]): string[] => {
 		const lines: string[] = [];
@@ -569,15 +1008,55 @@ describe("qa-tuv-secrets", () => {
 	};
 
 	test("an ssh remote argument holding access_token='…' is written masked", () => {
-		const [line] = recorded(sshArgv("omp", "-p", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`));
+		const [line] = recorded(
+			remoteSshArgv("wsl", "omp", ["-p", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`]),
+		);
 		expect(line).toBeDefined();
 		expect(line).not.toContain(BODY);
 		expect(line).toContain("[REDACTED]");
 	});
 
 	test("a remote argument without a secret keeps its quoting", () => {
-		const [line] = recorded(sshArgv("omp", "-p", "x", "it's fine"));
+		const [line] = recorded(remoteSshArgv("wsl", "omp", ["-p", "x", "it's fine"]));
 		expect(JSON.parse(line as string).cmd).toBe(`'omp' '-p' 'x' 'it'\\''s fine'`);
+	});
+
+	describe("결함 4: 워커 cwd가 비밀 디렉터리", () => {
+		const signal = new AbortController().signal;
+		const home = mkTemp("jabbu-qa-tuv-home-");
+		mkdirSync(join(home, "secrets", "sub"), { recursive: true });
+		mkdirSync(join(home, "work"), { recursive: true });
+		symlinkSync(join(home, "secrets"), join(home, "work", "link"));
+
+		const tool = () => dispatchToolFor(home);
+
+		test("a remote cwd with a `secrets` path component or home credential store is refused before any process", async () => {
+			for (const cwd of [
+				"~/.jabbu/secrets",
+				"/home/u/.jabbu-x/secrets/a",
+				"~/.ssh",
+				"/home/u/.aws/keys",
+				"/home/u/.config/gh",
+				"/home/u/.omp/agent",
+			]) {
+				const { built, calls } = tool();
+				await expect(built.execute({ host: "wsl", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
+					"비밀 디렉터리",
+				);
+				expect(calls).toEqual([]);
+			}
+		});
+
+		test("an ordinary remote cwd still starts the worker; a worker call without a host is refused", async () => {
+			const { built, calls } = tool();
+			await built.execute({ host: "wsl", name: "x", task: "t", cwd: "/home/u/work" }, { signal });
+			expect(calls.length).toBeGreaterThan(0);
+			const local = tool();
+			await expect(
+				local.built.execute({ mode: "worker", name: "x", task: "t", cwd: join(home, "work") }, { signal }),
+			).rejects.toThrow("로컬 worker는 없습니다");
+			expect(local.calls).toEqual([]);
+		});
 	});
 
 	describe("결함 5: 자른 뒤 가리던 오류·증거 문구", () => {
@@ -672,6 +1151,19 @@ describe("qa-tuv-secrets", () => {
 				expectMasked(oneLine(straddle(max - 1, JWT), max));
 				expectMasked(oneLine(straddle(max - 1, SK), max));
 			}
+		});
+
+		test("integrity: the excerpt masks before its 120-char cut", () => {
+			const diff = [
+				"diff --git a/src/a.ts b/src/a.ts",
+				"--- a/src/a.ts",
+				"+++ b/src/a.ts",
+				"@@ -0,0 +1 @@",
+				`+${straddle(120, JWT, "// TODO ")}`,
+			].join("\n");
+			const refusals = classifyLaneCompletion({ summary: "", diff });
+			expect(refusals.map((refusal) => refusal.category)).toContain("unfinished_work_marker");
+			for (const refusal of refusals) expectMasked(refusal.excerpt);
 		});
 	});
 });

@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { type OutboundMessage, renderMentions } from "../src/channel/port";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
-import { chatText, codeText } from "../src/lanes/chat-text";
+import { chatText } from "../src/lanes/chat-text";
 import { cardMessage } from "../src/lanes/notify";
 import { formatLaneOwnerAlert } from "../src/lanes/owner-alerts";
 import { tickOwnerSilence } from "../src/lanes/owner-silence";
 import { defaultPrTools, type ProcResult, type ProcRunner } from "../src/lanes/pr";
 import { prWatchLine } from "../src/lanes/pr-watch";
+import { refusalCardLines } from "../src/lanes/refusal-cap";
 import { blockerMessage, buildReservationReadyMessage, expiredNotice } from "../src/lanes/reservations";
 import { buildUnreportedTurnNotice } from "../src/lanes/turn-utterance";
 import type { LaneMeta } from "../src/store/lane-meta";
@@ -167,7 +168,10 @@ describe("thread notices built from model or outside text", () => {
 	});
 
 	test.each([
-		["approval card code line", () => `- ${codeText(HOSTILE)}`],
+		[
+			"refusal lines",
+			() => refusalCardLines([{ category: "stub_implementation", excerpt: HOSTILE, remedy: "" }]).join("\n"),
+		],
 		["owner alert", () => formatLaneOwnerAlert({ kind: "turn_failures", title: HOSTILE, detail: HOSTILE })],
 		["unreported turn", () => buildUnreportedTurnNotice({ title: HOSTILE }, HOSTILE)],
 		[
@@ -216,7 +220,7 @@ describe("ordinary text reads as before", () => {
 
 	test("an approval summary keeps the source line as written", () => {
 		const excerpt = "src/a.ts: if (a && b < c) throw denied;";
-		expect(codeText(excerpt)).toBe(excerpt);
+		expect(refusalCardLines([{ category: "stub_implementation", excerpt, remedy: "" }])[0]).toContain(excerpt);
 	});
 
 	test("many backticks cost time in proportion to their number", () => {
@@ -240,6 +244,23 @@ describe("posted by the lane manager", () => {
 		await h.settle();
 		expect(posts(h.transport.calls)).toContain("레인을 시작하지 못했습니다");
 		expect(posts(h.transport.calls)).not.toMatch(PINGS);
+	});
+
+	test("a risky brief's excerpt on its approval card cannot mention anyone", async () => {
+		const asked: string[] = [];
+		const h = harness({
+			requestApproval: async (request) => {
+				asked.push(request.detail?.action ?? "");
+				return "denied";
+			},
+		});
+		const brief = `rm -rf / # ${HOSTILE}`;
+		const parentOrigin = `discord:${CHANNEL}:main`;
+		await expect(
+			h.manager.start({ title: "정리", brief, cwd: makeRepo(repos), channel: CHANNEL, parentOrigin }),
+		).rejects.toThrow();
+		expect(asked[0]).toContain("rm -rf");
+		expect((await delivered({ text: asked[0] ?? "" })).all).not.toMatch(PINGS);
 	});
 
 	test("the publish approval summary cannot mention anyone", async () => {

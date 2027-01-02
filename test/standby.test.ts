@@ -30,6 +30,7 @@ import {
 	STANDBY_HISTORY,
 } from "../src/daemon/bot-driver";
 import type { Daemon } from "../src/daemon/daemon";
+import { evaluateLocal } from "../src/dispatch/host-picker";
 import { createLogger, type Logger } from "../src/log";
 import type { OmpFinal, OmpSessionDriver } from "../src/omp/driver";
 import {
@@ -970,6 +971,18 @@ describe("standby child through the driver factory and the daemon", () => {
 				for (const path of repos) removeRepoAndWorktrees(path);
 			}
 		});
+
+		test("a delegated run's local candidate passes once it is ended", async () => {
+			createStandbyKeeper(depsOf(), standby, () => [THREAD(1)]).prepare();
+			await ready();
+			const input = { hostLoad, hostSessions: gate(), diskHeadroom: () => roomyDisk };
+			expect(
+				(await evaluateLocal({ ...input, hostSessions: { ...gate(), releaseStandby: undefined } }, "/", 0)).passed,
+			).toBe(false);
+			expect((await evaluateLocal(input, "/", 0)).passed).toBe(true);
+			expect(omp.running).toEqual([]);
+		});
+		const roomyDisk = { path: "/", freeBytes: 60 * 2 ** 30, totalBytes: 100 * 2 ** 30 };
 	});
 
 	describe("with the daemon", () => {

@@ -9,6 +9,7 @@ import type { HostToolDef } from "../safety/host-tools";
 import type { FloorsSurface } from "../safety/prompt";
 import { offsetLabel } from "../time";
 import { approvalOf, type DaemonContext } from "./daemon-context";
+import { onboardingSurface, withOnboarding } from "./daemon-onboarding";
 import { buildPresetTool } from "./daemon-preset-tool";
 import { buildOpenThreadTool, isInlineChannelOrigin } from "./daemon-thread-handoff";
 
@@ -55,7 +56,7 @@ export function floorsSurfaceFor(ctx: DaemonContext, originKey: string): FloorsS
 		peerBots === undefined || peerBots.length === 0 || port === undefined
 			? {}
 			: { peers: peerBots.map((peer) => ({ name: peer.name, mention: port.mentionUser(peer.userId) })) };
-	const surface: FloorsSurface = { ...timezone, ...peers };
+	const surface: FloorsSurface = { ...timezone, ...peers, ...onboardingSurface(ctx, originKey) };
 	if (noLaneChannel) surface.noLaneChannel = true;
 	if (isInlineChannelOrigin(ctx, originKey) && !peerTouched(ctx, originKey)) surface.inlineChannel = true;
 	return surface;
@@ -152,7 +153,23 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 						: [lt.buildWorkStartTool(lanes, laneChannel, originKey, () => inlineBorrowThreadRef(ctx, originKey))];
 				return [...start, ...monitorTools, ...boardTools, ...buildPresetTool(ctx, originKey)];
 			})();
-	return peerTouched || otherPlatform ? base : [...base, ...extra, ...buildOpenThreadTool(ctx, originKey)];
+	const baseTools = peerTouched || otherPlatform ? base : [...base, ...extra, ...buildOpenThreadTool(ctx, originKey)];
+	// The secret modal is offered to a clean Discord conversation and Discord work lanes alike (never the reduced set).
+	const isDiscord =
+		chatOrigin?.platform === "discord" || (lane !== undefined && platformOfThreadRef(lane.threadRef) === "discord");
+	const secretTools: HostToolDef[] =
+		!peerTouched && isDiscord && channel !== undefined
+			? [
+					lazy<typeof import("./daemon-secret-tool")>("./daemon-secret-tool").buildSecretTool(
+						ctx,
+						originKey,
+						channel,
+						() => uploadThreadTs(ctx, originKey, lane?.threadRef),
+						turnOpRef,
+					),
+				]
+			: [];
+	return withOnboarding(ctx, originKey, peerTouched, [...baseTools, ...secretTools]);
 }
 
 /** Dialogs (select/confirm/input/editor/ask) as thread cards; `flush` runs first up to `DIALOG_FLUSH_MS`. */

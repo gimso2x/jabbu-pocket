@@ -1,9 +1,8 @@
-// 완료 주장의 판정을 맡는다: git 검증, 수락기준 `[check: …]`, 닫힘과 되돌림, 오너의 닫기.
+// 완료 주장의 판정을 맡는다: git 검증, 무결성, 수락기준 `[check: …]`, 닫힘과 되돌림, 오너의 닫기.
 
 import { cutCodePointSafe, errorFields } from "../channel/text";
-import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { LaneCheckResult } from "../lane-meta-deps";
-import type { ApprovalOrigin, ApprovalOutcome } from "../safety/approval";
+import type { ApprovalOutcome } from "../safety/approval";
 import type { LaneChecksInconclusive, LaneLand } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { codeText, unmention } from "./chat-text";
@@ -11,6 +10,18 @@ import { type LaneChecksRun, laneChecksOf } from "./checker";
 import { resolveClaimSha } from "./claim-sha";
 import type { LaneCore } from "./core";
 import { runWorktreeChecks } from "./evaluate";
+import {
+	approvalCovers,
+	approvalRecord,
+	askIntegrityCard,
+	askLaneCard,
+	holdUnanswered,
+	type IntegrityVerdict,
+	integrityVerdictOf,
+	ownerEventCount,
+	refusalRemedies,
+	unansweredStands,
+} from "./integrity-approval";
 import { treeOf } from "./lane-tree";
 import {
 	CHECK_DETAIL_MAX,
@@ -22,15 +33,16 @@ import {
 	PAUSED_LANE_REPLY,
 	STOPPED_REPLY,
 } from "./manager-constants";
+import { pauseLane } from "./manager-lifecycle";
 import { heldByFreeze } from "./manager-result";
 import { failedChecksOf } from "./manager-text";
 import { postInThread } from "./manager-thread-io";
-import type { LaneManagerDeps, LaneRequestOutcome, SettleOutcome } from "./manager-types";
+import type { LaneRequestOutcome, SettleOutcome } from "./manager-types";
 import { firstLineOf, readPrBody } from "./pr";
 import { currentRuntime } from "./runtime";
 import { checkLaneScope, parseLaneLeftovers } from "./scope";
 import { CHECK_JOB_TIMEOUT_MS, CHECK_TIMEOUT_MS, JOB_TIMEOUT_DETAIL, type SignalCheck } from "./signals";
-import { INCONCLUSIVE_APPROVED, OWNER_ACCEPTED } from "./status";
+import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
 import { buildNotDonePrompt } from "./trigger";
 import { type ClaimEvidence, localReadGit, type VerifyResult, verifyClaim } from "./verify";
 
@@ -130,8 +142,21 @@ async function settleClaim(core: LaneCore, name: string, fromTick = false): Prom
 			if (bodyProblem !== undefined)
 				return await notDone(core, lane, [`${bodyProblem} — PR 본문을 작성해 커밋한 뒤 다시 주장하세요`], fromTick);
 		}
-		// Awaited here: the `finally` must not release `settling` while the checks or their approval card still run.
-		return await closeIfChecksPass(core, lane, result.sha, fromTick);
+		// Git proved the commit; the claim's own text and diff still have to read as finished work.
+		const verdict = await integrityVerdictOf(
+			{ ...core.deps, plansRoot: () => core.deps.recordsRepo?.(), warn: (e, f) => log.warn(e, f) },
+			lane,
+			claim,
+			result.sha,
+		);
+		// Awaited here: the `finally` must not release `settling` while the checks or the approval card still run.
+		if (verdict.refusals.length === 0) return await closeIfChecksPass(core, lane, result.sha, fromTick);
+		if (approvalCovers(lane, result.sha, verdict)) {
+			const approved = lane.meta.integrityApproval?.sha;
+			log.info("lane_integrity_approval_reused", { lane: name, approved, sha: result.sha });
+			return await closeIfChecksPass(core, lane, result.sha, fromTick, INTEGRITY_APPROVED);
+		}
+		return await refusedByIntegrity(core, lane, result.sha, verdict, fromTick);
 	} finally {
 		// The re-judge starts in the same step as the release: a claim in between would find the lane unjudged.
 		core.release("settling", { name });
@@ -141,6 +166,45 @@ async function settleClaim(core: LaneCore, name: string, fromTick = false): Prom
 				settleInBackground(core, name, false);
 		}
 	}
+}
+
+/** The claim reads unfinished: ask the owner with an approve button. Approved closes; denied or unasked is not-done; an expired card holds the lane (I28). */
+async function refusedByIntegrity(
+	core: LaneCore,
+	lane: LaneRow,
+	sha: string,
+	verdict: IntegrityVerdict,
+	fromTick: boolean,
+): Promise<SettleOutcome> {
+	const { log, store, clock } = core.deps;
+	const { refusals } = verdict;
+	const answer = await askIntegrityCard(core.deps, lane, verdict);
+	// An approval is kept before the claim is judged superseded or the checks run: what it covers is not asked again.
+	// Any other answer leaves an earlier approval as it is.
+	const approval =
+		answer === "approved"
+			? approvalRecord(store.getLane(lane.name), ownerEventCount(lane), sha, verdict, clock.now())
+			: undefined;
+	if (approval !== undefined) store.patchLane(lane.name, undefined, { integrityApproval: approval });
+	// The owner may have paused the lane, answered (back to working) or it claimed again while the card waited (an expired card still holds it).
+	const superseded = core.claimSuperseded(lane);
+	if (superseded !== undefined && !unansweredStands(answer, store.getLane(lane.name))) return superseded;
+	if (answer === "approved") {
+		log.warn("lane_integrity_overridden", { lane: lane.name, sha, refusals: refusals.length });
+		return closeIfChecksPass(core, lane, sha, fromTick, INTEGRITY_APPROVED);
+	}
+	log.info("lane_integrity_refused", { lane: lane.name, categories: refusals.map((r) => r.category).join(",") });
+	// An answered card (denied) or one never asked goes back to the worker; an expired one holds the lane (I28), frozen or not.
+	if (answer === "timeout") {
+		await holdUnanswered(
+			{ store, pause: async (name, by, detail) => pauseLane(core, name, by, detail) },
+			lane,
+			refusals,
+			(text) => postInThread(core.deps, lane, text),
+		);
+		return { text: "held: integrity card unanswered" };
+	}
+	return notDone(core, lane, refusalRemedies(refusals), fromTick);
 }
 
 /**
@@ -157,11 +221,12 @@ async function closeIfChecksPass(
 	lane: LaneRow,
 	sha: string,
 	fromTick: boolean,
+	held?: string,
 ): Promise<SettleOutcome> {
 	const { store, log, clock } = core.deps;
 	const worktree = lane.meta.worktree;
 	const requests = worktree === undefined ? [] : laneChecksOf(lane.meta.acceptance ?? []);
-	if (worktree === undefined || requests.length === 0) return closeLane(core, lane, sha, undefined);
+	if (worktree === undefined || requests.length === 0) return closeLane(core, lane, sha, held);
 	const reasons: string[] = [];
 	let inconclusive: LaneCheckResult[] = [];
 	let tries: LaneChecksInconclusive | undefined;
@@ -190,7 +255,7 @@ async function closeIfChecksPass(
 					]),
 				);
 			};
-			// One check run at a time across lanes; git and approval cards stay outside the slot.
+			// One check run at a time across lanes; git, the integrity read and approval cards stay outside the slot.
 			const free = await core.checkSlot();
 			let run: LaneChecksRun;
 			try {
@@ -262,38 +327,15 @@ async function closeIfChecksPass(
 	const superseded = core.claimSuperseded(lane);
 	if (superseded !== undefined) return superseded;
 	if (reasons.length > 0) return await notDone(core, lane, reasons, fromTick);
-	if (tries !== undefined) return judgeInconclusive(core, lane, sha, inconclusive, tries.runs, capped, fromTick);
-	return closeLane(core, lane, sha, undefined);
-}
-
-/**
- * Asks the owner on a lane card with the lane's thread as the asking conversation: the card goes where approvals go
- * (escalation channel + a mirror in the lane thread), never as a bare post in the channel's main view. A free-text
- * reply counts as denied; `unasked` = no approval surface or an unreadable thread ref.
- */
-async function askLaneCard(
-	deps: Pick<LaneManagerDeps, "requestApproval">,
-	lane: LaneRow,
-	summary: string,
-): Promise<ApprovalOutcome | "unasked"> {
-	const ref = parseThreadRef(lane.threadRef);
-	if (deps.requestApproval === undefined || ref === undefined) return "unasked";
-	const origin: ApprovalOrigin = {
-		originKey: lane.originKey,
-		channel: ref.channel,
-		...(ref.threadTs === TOP_LEVEL_TS ? {} : { threadTs: ref.threadTs }),
-	};
-	// No external abort source: the card still ends on the broker's own timeout.
-	const signal = new AbortController().signal;
-	const result = await deps.requestApproval({ channel: ref.channel, summary, detail: {}, origin, signal });
-	return typeof result === "string" ? result : "denied";
+	if (tries !== undefined) return judgeInconclusive(core, lane, sha, inconclusive, tries.runs, capped, fromTick, held);
+	return closeLane(core, lane, sha, held);
 }
 
 /**
  * Only timed-out checks stand between the claim and `closed` (no violation): nothing is steered into the lane, which
  * has nothing to fix. After the first such judgement at a HEAD the claim stays `done-claimed` and the tick runs the
  * timed-out checks again after `CLAIM_GRACE_MS`; after the second the owner decides once with an approve button
- * — approved closes the lane, held from auto-merge; denied, timed out, or no approval
+ * (as for an integrity refusal) — approved closes the lane, held from auto-merge; denied, timed out, or no approval
  * surface is not-done. A HEAD whose card was already asked (`capped`) is not-done without asking again.
  */
 async function judgeInconclusive(
@@ -304,6 +346,7 @@ async function judgeInconclusive(
 	runs: number,
 	capped: boolean,
 	fromTick: boolean,
+	held: string | undefined,
 ): Promise<SettleOutcome> {
 	const { log } = core.deps;
 	const budgetCut = checks.some((check) => check.detail === JOB_TIMEOUT_DETAIL);
@@ -338,14 +381,15 @@ async function judgeInconclusive(
 	if (superseded !== undefined) return superseded;
 	if (verdict === "approved") {
 		log.warn("lane_inconclusive_approved", { lane: lane.name, sha, checks: ids });
-		return closeLane(core, lane, sha, INCONCLUSIVE_APPROVED);
+		return closeLane(core, lane, sha, held ?? INCONCLUSIVE_APPROVED);
 	}
 	log.info("lane_inconclusive_refused", { lane: lane.name, verdict, checks: ids });
 	return refused();
 }
 
 /**
- * `closed`: the claim is proven (`held`: the owner let it through, `INCONCLUSIVE_APPROVED` or `OWNER_ACCEPTED`). A worktree lane now waits for its merge (`meta.land` pending): the Outcome card goes up in
+ * `closed`: the claim is proven (`held`: the owner let it through, `INTEGRITY_APPROVED`, `INCONCLUSIVE_APPROVED`
+ * or `OWNER_ACCEPTED`). A worktree lane now waits for its merge (`meta.land` pending): the Outcome card goes up in
  * the background and, when `taskAutoLand` has no objection, the core lands it. A lane without a worktree (an older
  * row) is simply done.
  */

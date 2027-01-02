@@ -14,12 +14,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gatesCommand } from "../src/cli/gates";
-import { runCli } from "../src/cli/index";
+import { doctorCommand, runCli } from "../src/cli/index";
 import { joinLines } from "../src/cli/linear-text";
 import { ConfigError, loadConfig } from "../src/config";
 import { countOmpModels } from "../src/daemon/doctor-omp";
 import { takeRestartMarker, writeRestartMarker } from "../src/daemon/restart-notice";
 import { acquireLock, LockHeldError } from "../src/lock";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { freezePath, readFreeze, writeFreeze } from "../src/ops/freeze";
 import { collectGates, GATE_NAMES, ORIGIN_SILENT_MS } from "../src/ops/gates";
@@ -100,6 +101,7 @@ beforeEach(() => {
 });
 
 const cases: Array<[string, Record<string, unknown>, string]> = [
+	["dispatchHosts.<h>", { dispatchHosts: { wsl: { ssh: "wsl", workdir: "/x" } } }, "dispatchHosts.wsl.workdir"],
 	["offsite", { offsite: { ssh: "box", remoteDir: "~/b", keepp: 3 } }, "offsite.keepp"],
 ];
 for (const [name, overrides, field] of cases) {
@@ -114,10 +116,11 @@ for (const [name, overrides, field] of cases) {
 test("the known keys of every block still load", () => {
 	writeConfig(
 		baseConfig({
+			dispatchHosts: { wsl: { ssh: "wsl", workDir: "/x", ompArgs: ["--x"] } },
 			offsite: { ssh: "box", remoteDir: "~/b", keep: 3 },
 		}),
 	);
-	expect(loadConfig(home).offsite?.keep).toBe(3);
+	expect(loadConfig(home).dispatchHosts?.wsl?.workDir).toBe("/x");
 });
 
 test("~other/x is config_invalid; ~ and ~/x expand to the home", () => {
@@ -130,6 +133,15 @@ test("~other/x is config_invalid; ~ and ~/x expand to the home", () => {
 	expect(notes?.agentDir?.endsWith("/x")).toBe(true);
 	expect(notes?.agentDir?.includes("~")).toBe(false);
 	expect(notes?.repos?.[0]?.includes("~")).toBe(false);
+});
+
+test("a missing token file does not hide the dispatch host line", async () => {
+	writeConfig(baseConfig({ dispatchHosts: { box1: { ssh: "host1", runtime: "ssh-omp" } } }));
+	rmSync(join(home, "secrets", "discord.token"));
+	const run: ProcessRunner = async () => ({ code: 0, stdout: "", timedOut: false });
+	const lines: string[] = [];
+	await doctorCommand(home, (line) => lines.push(line), { doctor: async () => 0, run });
+	expect(lines).toContain("ok dispatch host box1: ssh host1");
 });
 
 /** A launcher that ignores SIGTERM and leaves a grandchild holding the stdout pipe. */

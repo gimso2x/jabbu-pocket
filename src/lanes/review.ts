@@ -9,8 +9,9 @@ import { byteLength, redact } from "../redact";
 import type { LaneReview, ReceiptRuntime } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 import { clipGateSections, diffCutNote, showDiff } from "./gate-sections";
+import { forkPoint } from "./integrity";
 import { argvForReceipt, overlayHash, receiptRuntime } from "./runtime";
-import { forkPoint, type GitRunner, localReadGit } from "./verify";
+import { type GitRunner, localReadGit } from "./verify";
 
 /**
  * The independent review of a closed lane before its auto-merge (`taskAutoLand.review`): a fresh `omp -p` with read-only

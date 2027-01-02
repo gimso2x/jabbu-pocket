@@ -131,6 +131,8 @@ export interface FloorsSurface {
 	timezone?: { name: string; offset: string };
 	/** The peer bots of the conversation's platform, each with its mention token there (`port.mentionUser`). */
 	peers?: ReadonlyArray<{ name: string; mention: string }>;
+	/** The first-run onboarding line for the stored state (daemon `floorsSurfaceFor`); absent when the conversation is not in onboarding. */
+	onboarding?: string;
 	/** A headless child: its cwd is the jabbu workspace, a remote directory or an empty one, and it has no conversation to upload into. */
 	headless?: boolean;
 }
@@ -191,7 +193,7 @@ function floorsParts(
 }
 
 /** Floors lines that can change between two spawns of the same origin without a code change. */
-export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "peerTouched" | "peers" | "timezone";
+export type FloorsDynamicLine = "inlineChannel" | "noLaneChannel" | "onboarding" | "peerTouched" | "peers" | "timezone";
 
 /** One floors line; a runtime-dependent one carries its name so the spawn log can tell it apart. */
 type FloorsLine = string | { dynamic: FloorsDynamicLine; text: string };
@@ -259,6 +261,7 @@ function floorsLines(
 		...(surface.noLaneChannel === true ? [{ dynamic: "noLaneChannel" as const, text: s(NO_LANE_CHANNEL_LINE) }] : []),
 		...(surface.inlineChannel === true && !peerTouched ? [{ dynamic: "inlineChannel" as const, text: s(INLINE) }] : []),
 		...(peerTouched ? [{ dynamic: "peerTouched" as const, text: s(peerTouchedToolsLine(fileTool)) }] : []),
+		...(surface.onboarding === undefined ? [] : [{ dynamic: "onboarding" as const, text: surface.onboarding }]),
 	];
 	return [
 		s(heading("# ", "jabbu 운영 안내", "jabbu operating floors")),
