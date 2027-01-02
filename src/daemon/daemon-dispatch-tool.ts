@@ -1,8 +1,6 @@
 import { expectedOriginSettings, resolveOriginPreset } from "../core/presets";
 import { buildDispatchTool } from "../dispatch/tool";
 import type { HostToolDef } from "../safety/host-tools";
-import type { WorkerPromptInput } from "../store/db-rows";
-import { diskHeadroom, resolvedCeiling } from "../turn/host-resources";
 import type { DaemonContext } from "./daemon-context";
 
 /** The model and thinking `originKey`'s own child would run on now, for `omp -p`; none for an agy one (its names and levels are not omp's). */
@@ -43,25 +41,7 @@ export function dispatchToolOf(ctx: DaemonContext, originKey: string): HostToolD
 		...(ompProfile === undefined ? {} : { ompProfile }),
 		...(ompConfigOverlay === undefined ? {} : { ompConfigOverlay }),
 		modelSettings: () => modelSettingsOf(ctx, originKey),
-		dispatchPool: () => ctx.options.config.dispatchPool,
-		dispatchHosts: () => ctx.options.config.dispatchHosts,
 		extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
-		extraForbiddenPaths: () => ctx.options.config.hostTools?.extraForbiddenPaths,
 		frozen: ctx.frozen,
-		offload: {
-			...(ctx.options.statfs === undefined
-				? {}
-				: { diskHeadroom: (path: string) => diskHeadroom(path, ctx.options.statfs) }),
-			...(ctx.options.hostLoad === undefined ? {} : { hostLoad: ctx.options.hostLoad }),
-			hostSessions: {
-				ceiling: resolvedCeiling(ctx.options.config.hostSessionCeiling),
-				onPressure: () => ctx.requestIdleSweep(),
-				releaseStandby: async () => (await ctx.options.standby?.release()) === true,
-			},
-			now: () => ctx.clock.now(),
-		},
-		...(ctx.store === undefined
-			? {}
-			: { recordPrompt: (input: WorkerPromptInput) => ctx.store?.recordWorkerPrompt(input) }),
 	});
 }

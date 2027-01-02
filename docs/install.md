@@ -31,7 +31,6 @@
 - (선택) agy 대화(`"agent": "agy"`): omp도 설치해 두고 [agy 에이전트](usage.md#agy-에이전트)의 전제(`agy --version`·Google 로그인)를 채웁니다.
 - Discord 봇을 만들고 서버에 초대할 권한.
 - (선택) [메모리 임베딩](#8-메모리-임베딩선택): 이 호스트에 서버를 띄우려면 docker(이 사용자가 `docker info`를 돌릴 수 있어야 함)와 디스크 약 1GB(모델 640MB와 이미지), 이미 있는 서버에 붙이려면 그 주소와 키.
-- (선택) 원격 위임: 대상 호스트로의 ssh(`BatchMode`). 원격 호스트는 `runtime: "ssh-omp"`(원격 `omp`)뿐입니다.
 
 ## 코어와 설치본
 
@@ -108,7 +107,8 @@ chmod 600 ~/.jabbu/secrets/*
 | `schemaVersion` | 예 | 항상 `1` |
 | `channels.slack`·`channels.teams`, 최상위 `slack`·`mentionFreeChannels`·`peerBots`·`requireMention`·`escalationChannel`·`logChannel` | 거부됨 | Slack·Teams는 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다(최상위 `runtime`도 `config_invalid field=runtime …`). 같은 이름의 Discord 키는 `channels.discord.*`(`mentionFreeChannels`·`peerBots`·`requireMention`, 승인·완료 사본 채널은 `escalationChannelId`·`logChannelId`) |
 | 최상위 `herdrBoard`, `dashboard.herdrWebUrl` | 거부됨 | herdr 에이전트 보드(herdr-web-ui 작업 보드 연동)는 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다(`제거된 herdr 에이전트 보드 설정: 키를 지운다`). 위임 카드의 `진행 보기`·`작업 보드`·`변경 보기` 링크와 현황판의 herdr 에이전트 보드도 함께 없어졌습니다 |
-| 최상위 `herdr`, `dispatchHosts.<h>.herdrBin`, `dispatchHosts.<h>.runtime: "herdr"` | 거부됨 | herdr 워커 런타임은 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다. 원격 호스트는 `runtime: "ssh-omp"`만 받습니다(생략하면 같은 값) |
+| 최상위 `herdr` | 거부됨 | herdr 워커 런타임은 제거됐고 남아 있으면 `config_invalid`로 기동하지 않습니다 |
+| `dispatchHosts`, `dispatchPool`, `presets.<이름>.defaultDispatchHost`, `lanes.land.<저장소>.remotes` | 무시됨 | 원격 위임은 제거됐습니다. 옛 키는 남아 있어도 기동하고 `config_warning … reason=config_key_ignored` 경고만 남깁니다 |
 | `channels.discord` | 예 | Discord 창구(Discord가 유일한 채널이라 없거나 `channels`가 비면 `config_invalid field=channels`). `ownerUserId`·`botTokenFile`·`applicationId`는 필수이고 ID는 17~20자리 숫자 문자열. 키(`ownerUserId`·`botTokenFile`·`applicationId`·`guildIds`·`mentionFreeChannels`·`peerBots`·`laneChannelId`·`alertChannelId` 등) 설명은 [Discord](usage.md#discord)·[Discord 봇 만들기](discord.md) |
 | `ompExecutable` | 예 | omp 절대경로(`command -v omp`). omp를 올린 뒤 `jb omp trial`로 시험([봇 전용 omp](operations.md#봇-전용-omp-프로필과-업데이트-시험)) |
 | `ompProfile` | 아니요 | omp 자식의 `OMP_PROFILE`(대화·레인·모니터 턴, 레인 리뷰, 단순 위임, `doctor` 모델 점검). 에이전트 폴더가 `~/.omp/profiles/<이름>/agent`가 되고 `PI_CODING_AGENT_DIR`는 뺍니다. `^[a-z0-9][a-z0-9._-]{0,63}$`를 어기면 `config_invalid field=ompProfile`. 비우면 `~/.omp/agent`. 재시작 |
@@ -129,13 +129,11 @@ chmod 600 ~/.jabbu/secrets/*
 | `hostSessionCeiling` | 아니요 | 같은 호스트의 omp 세션 수 상한(0 이상 정수, 기본 8). `idleKeepResident`의 호스트 압박 판정과 새 작업 레인 시작 용량 게이트가 씁니다. 재시작 |
 | `peerHopLimit` | 아니요 | 스레드마다 피어 입력 상한: `windowMinutes` 안에 `turns`개를 넘는 피어 글은 버립니다. 기본 `{"turns": 3, "windowMinutes": 30}`. 키를 두면 `turns`·`windowMinutes` 둘 다 1 이상 정수여야 합니다(`config_invalid field=peerHopLimit.<키>`). reload |
 | `peerSilenceAlert` | 아니요 | `{"minutes": 10}`(0~1440, 0이면 끔). Discord 스레드에서 `channels.discord.peerBots`를 멘션한 봇 글이 나간 뒤 `minutes` 안에 그 피어가 글을 안 쓰면 오너를 멘션해 한 번 알립니다 |
-| `dispatchPool` | 아니요 | 자동 호스트 선택기 정책. 기본 `{"defaultAuto": false, "probeTimeoutMs": 3000, "probeTtlMs": 20000, "healthTtlMs": 600000, "localPenalty": 20, "simpleOffload": false}`. 아래 [`dispatchPool`](#dispatchpool) |
-| `dispatchHosts` | 아니요 | 원격 위임 대상(`ssh-omp` 호스트). 아래 [`dispatchHosts`](#dispatchhosts) |
 | `recordsRepo` | 아니요 | 계획 문서(`doc/plans/*.md`)·PR 반영 누출 검사 denylist(`release/denylist.txt`)를 코드 저장소 밖 기록 저장소에서 읽게 하는 절대경로(jabbu는 여기에 쓰지 않는다. 오너가 손으로 두며, 백업 밖이면 doctor가 `records` 경고)(셸 특수문자·`..` 불가). reload |
 | `idStart` | 아니요 | 정수 1~9000, 기본 1. 그날 레인 번호를 이 값부터 매기고(`L-<날짜>-101`) 그날 최대 번호가 더 크면 최대+1. 같은 저장소를 쓰는 봇끼리 값을 달리하면 안 겹칩니다. reload |
 | `taskAutoLand` | 아니요 | 조건을 채운 개인 저장소의 작업 레인은 닫힐 때 봇이 머지합니다. `{"repos": ["/절대경로/저장소", …], "maxRisk": "L2"}`(`repos`는 1개 이상 절대경로이고 기동 때 커밋이 하나 이상 있는 git 저장소여야 하며 reload는 이 검사를 안 함, `maxRisk`는 `L0`~`L4`, 기본 `L2`). reload. 선택 `review`는 머지 전 [독립 리뷰](delegation.md#레인-자동-머지-전-독립-리뷰-review)([레인 자동 머지](delegation.md#레인-자동-머지)·[작업 레인](delegation.md#작업-레인)) |
 | `lanes` | 아니요 | 작업 레인 설정. 아래 [`lanes`](#lanes) |
-| `presets` | 아니요 | 대화별 프리셋 `{"<이름>": {"label"?, "model"?, "thinking"?, "ompProfile"?, "ompConfigOverlay"?, "laneModels"?, "defaultDispatchHost"?}}`. 아래 [`presets`](#presets) |
+| `presets` | 아니요 | 대화별 프리셋 `{"<이름>": {"label"?, "model"?, "thinking"?, "ompProfile"?, "ompConfigOverlay"?, "laneModels"?}}`. 아래 [`presets`](#presets) |
 | `restartNotice` | 아니요 | `false`면 drain 재시작 알림을 안 보냅니다(기본 `true`, [재시작과 drain](operations.md#재시작과-drain)) |
 | `releaseNotice` | 아니요 | `false`면 새 버전 알림을 끄고 원격에 묻지도 않습니다(기본 `true`, [새 버전 받기와 되돌리기](operations.md#새-버전-받기와-되돌리기)) |
 | `recallEnabled` | 아니요 | `false`면 새 턴 프롬프트에 지난 대화 회상을 안 붙입니다(기본 `true`, [대화](usage.md#대화)의 "지난 대화 회상") |
@@ -150,7 +148,7 @@ chmod 600 ~/.jabbu/secrets/*
 | `offsite` | 아니요 | 오프사이트 백업 대상 `{ "ssh": "별칭 또는 user@host", "remoteDir": "/절대경로 또는 ~/경로", "keep": 14 }`. 아래 [`offsite`](#offsite) |
 | `apply` | 아니요 | `{"codeRollback": "detach"}`: `jb apply`가 기동에 실패하고 config 롤백으로도 못 살렸을 때 코드를 `head.last-good`으로 되돌리는 방식(`detach` 기본·`push`·`off`, 동작은 [재시작과 drain](operations.md#재시작과-drain) 7단계). **오너 저장소(봇이 머지하는 원격)는 `push`를 권합니다.** 다른 값·모르는 하위 키는 `config_invalid field=apply.…`. CLI 전용(`apply`가 실행할 때마다 읽음) |
 
-모르는 최상위 키, 제어문자가 든 `dispatchHosts` 이름, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않고 기동 때 `config_warning field=<키 이름> reason=unknown_key|unsafe_name|unusable`만 남깁니다(값은 기록 안 함). 오지 않는 날짜라 한 번도 돌지 않을 `morningBrief.cron`(예 `0 9 31 2 *`)은 `reason=never_fires`입니다. 같은 경고가 `jb doctor`에는 `warn config: <키> (<사유>)`, `jb reload`에는 `config_warnings:` 줄로 나옵니다. `agent: "agy"`인데 `model`이 `agy/`가 아닌 provider면 `config_warning field=model reason=non_agy_model`이 납니다(거부하지 않고 agy 기본 모델로 돕니다).
+모르는 최상위 키, 슬래시만 남는 `offsite.remoteDir`(예 `//`)는 거부하지 않고 기동 때 `config_warning field=<키 이름> reason=unknown_key|unusable`만 남깁니다(값은 기록 안 함). 오지 않는 날짜라 한 번도 돌지 않을 `morningBrief.cron`(예 `0 9 31 2 *`)은 `reason=never_fires`입니다. 같은 경고가 `jb doctor`에는 `warn config: <키> (<사유>)`, `jb reload`에는 `config_warnings:` 줄로 나옵니다. `agent: "agy"`인데 `model`이 `agy/`가 아닌 provider면 `config_warning field=model reason=non_agy_model`이 납니다(거부하지 않고 agy 기본 모델로 돕니다).
 
 - 없어진 옛 키(webhook 리스너·watcher·턴 스냅샷·커밋 이메일·오너 웹 대화)가 남아도 `unknown_key`·`config_key_ignored` 경고만 남기고 뜹니다. `lanes.completionNudges`(없어진 자동 재촉)와 `taskAutoLand`의 없어진 커밋 이메일 키도 같습니다(`config_warning` `reason=config_key_ignored`). omp 쪽 `thinking`이 모르는 값이면 `reason=unknown_thinking_level` 경고입니다.
 - `offsite.remoteDir`의 연속 슬래시는 하나로 접고 파일 앞 UTF-8 BOM은 무시합니다.
@@ -190,42 +188,14 @@ chmod 600 ~/.jabbu/secrets/*
 - 견줄 수 없으면 이어받지도 미리 띄우지도 않습니다: 항목 하나의 파일이나 폴더가 2,000개를 넘거나(`limit`), 있는데 읽을 수 없을 때(`unreadable`)입니다. 상태가 바뀔 때까지 로그에는 항목 이름과 함께 한 번만 남습니다.
 - 최근 새 대화 10개가 가장 많이 열린 자리(채널의 새 스레드, 채널 본문, DM)에서 다음 새 대화가 열린다고 보고 준비합니다. 수가 같으면 마지막에 쓴 자리입니다. 데몬 시작 직후, 새 대화의 첫 턴이 시작된 뒤, 15초마다 도는 유휴 점검 때 확인합니다.
 - 이어받은 프로세스가 도구 등록이나 세션 열기에서 실패하면 새로 띄워 한 번 더 합니다(`standby_cold_retry`). 세션 생성 실패 횟수에는 두 번째 결과만 셉니다.
-- 대기도 호스트 omp 세션 수에 들어갑니다. 세션 상한이나 메모리 10% 미만에 걸리면 쉬는 대화보다 먼저 내리고, 레인·위임 시작이 그 때문에 거부될 때도 내린 뒤 한 번 다시 잽니다. 이렇게 내렸거나, 띄우지 못했거나, 준비된 지 60초 안에 저절로 죽거나 견주는 파일이 바뀌었으면(시작하면서 자기 폴더에 파일을 쓰는 확장이 있으면 매번 그렇습니다) 10분 동안 다시 띄우지 않습니다.
+- 대기도 호스트 omp 세션 수에 들어갑니다. 세션 상한이나 메모리 10% 미만에 걸리면 쉬는 대화보다 먼저 내리고, 레인 시작이 그 때문에 거부될 때도 내린 뒤 한 번 다시 잽니다. 이렇게 내렸거나, 띄우지 못했거나, 준비된 지 60초 안에 저절로 죽거나 견주는 파일이 바뀌었으면(시작하면서 자기 폴더에 파일을 쓰는 확장이 있으면 매번 그렇습니다) 10분 동안 다시 띄우지 않습니다.
 - 데몬이 시작할 때 `<homeDir>/standby/`를 비우거나 만들 수 없으면 경고 한 줄(`standby_failed`)을 남기고 이 기능 없이 돕니다.
 - 로그: `standby_ready`(`ms`), `standby_claimed`(`ageMs`), `standby_missed`(`reason`은 `empty`·`not_ready`·`age`·`dead`·`key`·`limit`·`unreadable`, 뒤의 셋이면 그 입력의 이름만 `key=`에), `standby_stopped`, `standby_failed`(견줄 수 없거나 띄우자마자 파일이 바뀌어 쉬면 `reason=`·`key=`). 이어받은 프로세스가 처음 답하는 `turn_start`에는 `standby=1`이 붙습니다.
-
-#### `dispatchPool`
-
-- `simpleOffload`는 `true`일 때만 켜지며, 미설정이면 단순 위임은 로컬입니다. 지시문이 이 호스트의 작업 폴더나 봇 홈을 가리키면(절대경로, 사용자 홈 아래면 `~/…`·`$HOME/…`·`${HOME}/…`도) 로컬에서 돕니다. 그 밖의 경로는 적은 그대로 원격에 보냅니다.
-  - 원격에 못 붙은 것이 ssh 오류로 확인될 때(접속 거부, 이름 풀이 실패, 인증 실패)만 로컬에서 대신 돌립니다. 그 밖의 끊김은 지시가 이미 실행됐을 수 있어 다시 돌리지 않고 결과가 불확실하다고 알립니다. 원격 시도와 로컬 실행을 합쳐 10분을 넘지 않습니다.
-- `defaultAuto`: 자동 선택 정책 플래그입니다(`true`이면 현황판 워커 풀 카드에 `자동`이 붙습니다). 후보는 `dispatchHosts.*.pool.enabled` 원격 노드입니다.
-- `"local"`·`"auto"`는 예약 키워드라 `dispatchHosts` 이름(`localLabel`도)으로 못 씁니다.
-- `localLabel`: 현황판 실시간 레일에서 로컬 노드 이름(문자열, 예 `"oci"`, 기본 `"local"`, 제어 문자 거부).
-- `probeTimeoutMs`(500~30000, 기본 3000)·`probeTtlMs`(0~300000, 기본 20000): 원격 여유 자원 조회의 제한 시간과 결과 재사용 시간. `localPenalty`(-200~500, 기본 20): 로컬 노드 점수에서 빼는 값. 범위 밖은 `config_invalid field=dispatchPool.<키>`.
-- `healthTtlMs`(60000~86400000, 기본 600000): 원격 호스트 경량 점검(omp·systemd-run·작업 디렉터리·프로필) 결과 재사용 시간. 실패한 호스트는 60초간 다시 묻지 않습니다.
-- reload.
-
-#### `dispatchHosts`
-
-예: `{"wsl": {"ssh": "wsl", "workDir": "/home/<user>/work"}}`. `runtime`은 `"ssh-omp"`(기본이자 유일한 값), 호스트마다 `ompBin`·`memoryHigh`·`memoryMax`·`pool`·`repos`도 받습니다(`repos`는 형식만 검사하고 지금은 쓰는 곳이 없습니다).
-
-- `ssh`: 공백·제어문자 없고 `-`로 시작하지 않아야 합니다(`config_invalid field=dispatchHosts.<이름>.ssh`).
-- `description`: 모델에 보여 줄 호스트 용도·정적 사양 한 줄(선택, 200자 이내·제어문자 금지). 등록된 호스트 키와 함께 `jabbu_dispatch` 도구 설명에 정렬된 순서로 표시됩니다.
-- `memoryHigh`·`memoryMax`: `ssh-omp` 워커 단위의 systemd-run `MemoryHigh=`·`MemoryMax=`(`<양의 정수>K|M|G`, 예 `"4G"`, 틀리면 `config_invalid`). `pool.memoryHigh`·`pool.memoryMax`보다 우선합니다.
-- `ompArgs`: 문자열 배열(예 `["--prewalk"]`), 그 호스트 원격 omp 워커에 덧붙습니다. 그 호스트의 omp 설정으로 해석되므로(`--prewalk`면 그 호스트 smol 모델) smol을 먼저 맞춥니다.
-- `ompProfile`(`^[a-z0-9][a-z0-9._-]{0,63}$`): 그 호스트 원격 omp 워커(`ssh-omp`·simple 위임)의 프로필. 없으면 봇의 `ompProfile`, 그것도 없으면 원격 계정 기본 에이전트 디렉터리. 호스트에 프로필이 없으면 시작을 거부합니다(`omp sync` 필요).
-
-`pool` 모양 `{"enabled": true, "weight": 10, "maxWorkers": 3, "minFreeMemGiB": 4, "minFreeDiskGiB": 10}`:
-
-- `enabled`(필수)가 `true`인 호스트만 자동 선택 후보.
-- `weight`(정수 -100~100, 기본 0)는 점수(`여유 메모리 GiB×10 − 실행 중 워커×25 − (15분 부하/CPU 수)×15 + weight`)에 더합니다.
-- 실행 중 워커 ≥ `maxWorkers`(1~32, 기본 3)이거나 원격 여유 메모리·디스크가 `minFreeMemGiB`(1~256, 기본 4)·`minFreeDiskGiB`(1~1024, 기본 10)보다 적으면 제외. 범위 밖은 `config_invalid field=dispatchHosts.<호스트>.pool.<키>`.
 
 #### `lanes`
 
 - `models`(`{"high"?, "middle"?, "low"?}`): 워커·레인 모델을 등급별로(생략한 등급은 봇 기본). 값 `provider/model`, 끝에 `:<thinking>`(예 `anthropic/claude-sonnet-5-5:medium`)으로 thinking 수준을 나눕니다.
 - `land`(`{"<저장소 절대경로>": {...}}`): 저장소별 반영 방식. `mode`는 `"ff"`(기본, 로컬 fast-forward)·`"pr"`(PR을 열고 CI 초록 뒤 머지), `remote`는 push할 원격(기본 `origin`), `requiredChecks`는 초록이어야 하는 체크 이름 배열(생략하면 push한 커밋의 `ci.yml` job. 이름이 실행 때 정해지는 job이 있으면 현재 실행의 모든 job. 적어 두고 그 검사가 `pull_request`로 돌면 기준 브랜치가 충돌 없이 앞서 있어도 레인을 되돌리지 않습니다), `ciGraceMs`(기본 300000)는 체크가 하나도 안 보일 때 기다리는 시간, `ciTimeoutMs`(기본 3600000)는 CI 대기 상한, `autoMerge`(`mode: "pr"`에서만, 생략=자동 머지, `false`=PR만 열고 머지는 오너가 확인 후). `ciGraceMs`·`ciTimeoutMs`는 양의 정수이고 `ciGraceMs`가 `ciTimeoutMs`보다 크면 `config_invalid`. 키는 저장소 절대경로로, 기동 때 커밋이 있는 git 저장소여야 합니다(reload는 검사 안 함).
-- `remotes`(`{"<dispatchHosts 호스트>": "<그 호스트의 저장소 절대경로>"}`): 원격 호스트 이름별 그 호스트의 저장소 절대경로입니다. 형식만 검사하고 지금은 쓰는 곳이 없습니다.
 - `maxConcurrent`(정수 1~64, 기본 4): 동시에 열어 둘 수 있는 레인 수(`closed`가 아닌 레인을 셉니다). 레인 세션은 모두 봇 호스트에서 돌고 `hostSessionCeiling` 시작 게이트는 그대로 적용됩니다. 다음 레인 시작부터 적용.
 - reload([작업 레인](delegation.md#작업-레인)).
 
@@ -233,7 +203,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 - 이름 `^[a-z0-9][a-z0-9._-]{0,31}$`(대소문자 무시), `default`·`reset`·`off`·`none`은 불가.
 - `model`: `provider/model` 또는 맨 모델 id(모델 목록에 이름이 같은 것이 하나일 때만 그 공급자의 모델로 바꿈). `agent: "agy"`면 `agy/<id>`. `thinking`: omp thinking 수준(`off`…`max`·`auto`). `ompConfigOverlay`: 홈 기준 상대·절대경로, 기동 때 파일이 없으면 `config_invalid field=presets.<이름>.ompConfigOverlay`(`reload`는 검사 안 함).
-- `laneModels`는 `lanes.models`와 같은 모양. `defaultDispatchHost`는 `dispatchHosts`의 이름이어야 하며(그 키가 없으면 아무 이름이나 보관) 검증과 `!preset` 목록 표시에만 쓰이고 위임 호스트 선택은 안 바꿉니다.
+- `laneModels`는 `lanes.models`와 같은 모양.
 - 대화방의 선택은 장부 커서 `origin_preset:<대화방>`에 남습니다. reload.
 
 #### `turnTimeouts`
@@ -292,7 +262,6 @@ jb doctor
 - `omp judge`: omp의 `modelRoles.judge`가 정해져 있으면 `ok omp judge: <모델>`, 비어 있으면 경고, 읽지 못하면 `warn omp judge: 확인 불가 (<사유>)`입니다. 그 모델이 채팅 모델 목록에도 판정 전용 목록(`omp models --json --kind judge`)에도 없으면 `warn config model`로 알립니다.
 - 토큰 파일 0600과 `discord users/@me`·`discord gateway/bot` 호출을 확인해 `ok discord …`로 보입니다(데몬이 떠 있으면 하트비트의 `discord gateway` 줄도 함께, 데몬 `daemon_ready` 로그에도 discord 상태).
 - 백업 번들 존재·나이(36시간). `jabbu.db`가 아직 없는 첫 설치는 `warn backup bundle: stamp=missing …`이며 종료 코드에 안 들어가고, 서비스를 띄우면 데몬이 첫 백업을 만들어 `ok`가 됩니다. `jabbu.db`는 데몬이 처음 뜰 때 만들어지므로 그 전의 `jb backup`은 `db_missing`으로 실패합니다.
-- config에 `dispatchHosts`가 있으면 호스트마다 `ssh -o BatchMode=yes -o ConnectTimeout=5 <ssh> true` → `ok dispatch host <이름>: ssh <별칭>` 또는 `fail dispatch host <이름>: <ssh stderr 첫 줄> (warning only)`(꺼 둔 호스트일 수 있어 종료 코드는 그대로). `ssh-omp` 호스트는 다음 줄로 `ssh-omp runtime on <이름>` 점검도 같은 규칙으로 냅니다.
 
 첫 설치의 `warn backup bundle`·`warn omp judge: modelRoles.judge is empty (set it in omp: /models → Roles → Judge, ...)`(judge 역할이 비어 있을 때)·`warn supervisor: no active systemd user unit runs this home's daemon …`을 뺀 나머지가 모두 `ok`면 다음 단계로 갑니다. `warn supervisor`는 7단계에서 서비스를 켜면 사라집니다.
 

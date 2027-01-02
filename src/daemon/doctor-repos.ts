@@ -8,8 +8,7 @@ type Report = (ok: boolean, name: string, detail: string) => void;
 
 /**
  * One `ok`/`fail` line per configured repository path (`taskAutoLand.repos` entries and `lanes.land` keys,
- * deduped): each must be a git work tree with a commit now. `lanes.land.*.remotes` values are paths on remote
- * hosts and are not checked locally. Nothing when neither key is configured.
+ * deduped): each must be a git work tree with a commit now. Nothing when neither key is configured.
  */
 export function checkConfigRepos(
 	config: Pick<JabbuConfig, "configPath" | "taskAutoLand" | "lanes">,

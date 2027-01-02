@@ -105,7 +105,6 @@ describe("document pointers never name a link to a secret", () => {
 			ompExecutable: "omp",
 			homeDir: home,
 			workspaceDir: join(home, "workspace"),
-			dispatchHosts: () => ({ box: { ssh: "box" } }),
 			log,
 		}).description.includes(skillMapFile(home));
 

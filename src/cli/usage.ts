@@ -28,8 +28,7 @@ export const DAEMON_USAGE = `  daemon                         run the bot (singl
 export const STATUS_USAGE = `  status [--json]                ledger counts, origins, omp version
 `;
 
-export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle; then ssh reach and the ssh-omp
-                                 runtime per dispatchHosts entry (host lines are warnings and do not change the exit code)
+export const DOCTOR_USAGE = `  doctor                         check home, secrets, omp, omp runtime, bun, Discord auth, backup bundle
 `;
 
 export const GC_USAGE = `  gc [--dry-run]                 delete previous-epoch session dirs, idle thread origins and deleted-monitor origins older than sessionRetentionDays (default 30)

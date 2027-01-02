@@ -230,12 +230,12 @@ describe("reload", () => {
 			const current = {
 				...home.config,
 				dashboard: { port: 8080, bind: "::1" as const },
-				dispatchHosts: { wsl: { ssh: "wsl", workDir: "/srv/w" } },
+				lanes: { land: { "/srv/w": { mode: "pr" as const, remote: "origin" } } },
 			};
 			const fresh = {
 				...home.config,
 				dashboard: { bind: "::1" as const, port: 8080 },
-				dispatchHosts: { wsl: { workDir: "/srv/w", ssh: "wsl" } },
+				lanes: { land: { "/srv/w": { remote: "origin", mode: "pr" as const } } },
 			};
 			const plan = planReload(current, fresh);
 			expect(plan.changed).toEqual([]);

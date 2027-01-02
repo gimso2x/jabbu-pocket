@@ -34,7 +34,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 ### 1.1 시스템 경계
 
 - **안:** 데몬 한 개(홈마다 하나)와 그 omp·agy 자식, 장부 `jabbu.db`, 세션 디렉터리, 루프백 현황판, 같은 유닉스 사용자의 `jabbu-pocket` 명령.
-- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), 원격 위임 호스트(ssh), GitHub(`gh`), 위키 클라이언트, (선택) 메모리 임베딩 서버(`jabbu-pocket omp embedding`이 설정·검사·backfill 때만 부른다. 평소 임베딩은 omp가 부른다).
+- **밖:** Discord, 모델 공급자(omp가 부른다. jabbu는 직접 부르지 않는다), GitHub(`gh`), 위키 클라이언트, (선택) 메모리 임베딩 서버(`jabbu-pocket omp embedding`이 설정·검사·backfill 때만 부른다. 평소 임베딩은 omp가 부른다).
 - jabbu는 omp 위의 **운영 계층**이다. 추론·도구 실행·압축·모델 폴백은 omp의 일이고, jabbu는 결과를 장부로 받아 전달·승인·위임·감시를 한다.
 
 ### 1.2 신뢰 경계
@@ -50,7 +50,6 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | agy 자식 → 데몬(로컬 MCP) | `127.0.0.1` + origin별 1회용 Bearer 토큰 | 비-루프백 `Host`, cross-site 요청, 도구 인자(`hostToolsFor` 가드 그대로 통과) | `src/daemon/host-mcp-server.ts`, `src/safety/host-guard.ts` |
 | 로컬 프로세스 → 데몬 | 같은 사용자의 `0600` 유닉스 소켓 | 루프백 밖 HTTP, 허용 안 한 `Host`, 웹 쓰기 요청 | `src/daemon/ipc.ts`, `src/safety/host-guard.ts` |
 | 데몬 → 릴리즈 원격 | 설치 체크아웃의 `origin`(`jb update`가 받는 곳) | 태그 이름(`vX.Y.Z`만 알린다). 알림은 알리기만 하고 설치는 오너가 버튼을 눌러야 한다(I8: 오너 아닌 클릭은 어댑터와 싱크가 거절). `releaseNotice: false`면 묻지 않는다 | `src/daemon/daemon-release-notice.ts`, `src/ops/release-notice.ts` |
-| 데몬 → 원격 호스트 | 오너가 설정한 `dispatchHosts`의 ssh 대상 | 원격이 돌려준 글(완료 증거로 치지 않는다) | `src/dispatch/ssh-omp-runtime.ts`, `src/config-keys.ts` |
 | CLI → 메모리 임베딩 서버(선택) | 오너가 고른 주소(`--url`) 또는 루프백 `127.0.0.1:<port>`의 `jabbu-embed` 컨테이너. 내려받은 모델은 고정 sha256과 같을 때만, 이미지는 digest 고정 | 입력마다 하나·같은 길이의 유한 수가 아닌 응답(저장하지 않음), 그 사이 바뀌거나 대체된 기억(옛 글의 벡터를 쓰지 않음). API 키는 omp 설정(`omp config set`의 인자)과 `--local`의 0600 키 파일에만 쓰고 출력·로그에 내지 않는다. 쓰기가 실패하면 쓰기 전 값으로 되돌린다 | `src/cli/omp-embedding-backfill.ts`(`embedTexts`), `src/cli/omp-embedding-local.ts`(`ensureModel`), `src/cli/omp-embedding.ts` |
 | 비공개 → 공개 | 누출 검사를 통과한 diff | 토큰·개인 경로·denylist 낱말이 든 변경, 로그·DB·채팅으로 나가는 비밀 원문 | `src/release/leak-check.ts`, `src/redact.ts`, `src/safety/secret-index.ts` |
 
@@ -75,7 +74,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 
 맥락은 origin 단위로 이어진다. origin 키는 `플랫폼/종류/대화[/t/스레드]`(`src/core/origin-key.ts`)이고 origin마다 세션 디렉터리와 epoch가 하나다(`src/core/origin.ts`). 새 세션이 되는 길은 `!new`, `!resume`, 콜드 재개 회전(`coldResumeRotateTokens`: 식은 캐시 위의 큰 대화), 세션 파일 크기 회전, 모니터 발사뿐이다(`src/core/mailbox-cold-resume.ts`). 재시작과 모델 전환은 세션을 바꾸지 않는다.
 
-일을 어디서 할지는 두 군데서만 정한다. **코드:** 채팅 명령(`src/core/types.ts`의 `parseCommand`), `작업:` 첫 줄(`src/lanes/trigger-format.ts`), 레인 스레드의 `멈춰`·`계속`, 일반 대화에서 도는 턴이 있을 때 메시지 전체가 `멈춰`·`그만`·`중지`·`중단`·`stop`이면 `!stop`으로 처리(첨부·편집 글 제외). **모델:** `jabbu_work_start`(작업 레인)와 `jabbu_dispatch`(단발·원격 호스트 자유 형식 worker). 모델이 고르는 갈림길의 기준 문장은 한 곳에만 둔다(I26).
+일을 어디서 할지는 두 군데서만 정한다. **코드:** 채팅 명령(`src/core/types.ts`의 `parseCommand`), `작업:` 첫 줄(`src/lanes/trigger-format.ts`), 레인 스레드의 `멈춰`·`계속`, 일반 대화에서 도는 턴이 있을 때 메시지 전체가 `멈춰`·`그만`·`중지`·`중단`·`stop`이면 `!stop`으로 처리(첨부·편집 글 제외). **모델:** `jabbu_work_start`(작업 레인)와 `jabbu_dispatch`(단발). 모델이 고르는 갈림길의 기준 문장은 한 곳에만 둔다(I26).
 
 긴 일의 길은 작업 레인이다(D13). 다른 저장소의 구현도 레인으로 연다(자기 worktree·브랜치에서 돌고 PR로 머지된다). 이 기준 문장은 `jabbu_dispatch` 도구 설명 한 곳에만 두고 바닥글·`jabbu_work_start` 설명에는 적지 않는다.
 
@@ -94,7 +93,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 호스트 도구 | 데몬이 omp 자식에게 내주는 `jabbu_` 도구 |
 | 작업 레인 | 스레드 하나 + 자기 worktree·브랜치에서 도는 omp 세션 |
 | 자동 머지 | 레인의 변경을 PR → 검사 → 머지로 기준 브랜치에 넣는 일 |
-| 동결 | 자율 행·원격 위임·자동 머지를 멈추는 스위치. 오너의 대화는 멈추지 않는다 |
+| 동결 | 자율 행·`jabbu_dispatch`·자동 머지를 멈추는 스위치. 오너의 대화는 멈추지 않는다 |
 | 피어 | 같은 서버의 다른 봇(오너가 아니다) |
 
 ## 2. 모듈 지도
@@ -112,7 +111,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/redact.ts`, `src/redact-json.ts` | 비밀 마스킹(로그·DB·전송 전부). 도구 인자는 `redact-json.ts`가 JSON으로 바꾸기 전에 가린다 |
 | `src/atomic-write.ts` | 상태 파일의 임시 파일+rename 쓰기 |
 | `src/attempt.ts` | 던진 오류를 값으로 바꾸기(`attempt`), 오류의 글과 코드 읽기(`errorMessage`·`errorCode`) |
-| `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: 공개 함수만 단계로 잇는 `manager.ts`, 레인 관리자의 잠금과 상태가 모두 사는 `core.ts`, 단계 함수 `manager-start.ts`(시작)·`manager-settle.ts`(완료 판정과 닫기)·`manager-announce.ts`(리뷰와 카드)·`manager-landing.ts`(반영·폐기)·`manager-tick.ts`(주기 작업), 반영의 끝 `finishLanding`이 있는 `manager-result.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
+| `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, `!council`, `!repair` 격리 진단 (파일: 공개 함수만 단계로 잇는 `manager.ts`, 레인 관리자의 잠금과 상태가 모두 사는 `core.ts`, 단계 함수 `manager-start.ts`(시작)·`manager-settle.ts`(완료 판정과 닫기)·`manager-announce.ts`(리뷰와 카드)·`manager-landing.ts`(반영·폐기)·`manager-tick.ts`(주기 작업), 반영의 끝 `finishLanding`이 있는 `manager-result.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결. 건강 게이트는 하나마다 판정 함수 하나이고 `gates.ts`가 모은다. `key=value` 표지 파일은 `stamp.ts`가 읽는다 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `stamp.ts`) |
@@ -195,7 +194,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | I15 | 같은 플랫폼 메시지 id는 inbound 행 하나다(`recordInbound`). 다시 들어오면 첫 행을 두고, 내용이 다르면 충돌로 적는다 (지키는 곳: `src/store/db.ts`(`recordInbound`)) | `test/mailbox.test.ts`, `test/channel-routing.test.ts` |
 | I16 | 세션 epoch가 오르면(`!new` 등) 옛 자식의 뒤늦은 답은 버리고(`final_ignored`), 옛 epoch의 행은 닫아 답을 만들지 않는다. epoch 올림과 pending 행 처리(버림·새 epoch로 이동)는 한 트랜잭션이다(`src/store/db.ts`의 `bumpEpoch`) (지키는 곳: `src/core/mailbox.ts`(`final_ignored`)) | `test/mailbox.test.ts`, `test/store.test.ts` |
 | I17 | 시작 순서: 잠금 → 장부 복구(죽은 프로세스의 `inflight`·`sending`·`dispatched` 정리, 복구용 자식 포함) → 어댑터 → IPC → 새 자식. 종료는 IPC·어댑터를 먼저 멈추고 도는 턴을 제한 시간 안에서 기다린 뒤 장부를 닫는다 (지키는 곳: `src/daemon/daemon.ts`, `src/daemon/recovery.ts`, `src/daemon/shutdown.ts`) | `test/recovery.test.ts`, `test/daemon.test.ts`(잠금 거부 때 장부 그대로) |
-| I18 | 동결(`jabbu-pocket freeze`)은 파일이 있으면(읽지 못해도) 켜진 것이다. 켜지면 자율 행(모니터·레인·피어, `[자동 후속]` 글)·원격 위임·자동 머지가 멈추고, 오너의 대화 턴과 오너가 손으로 끼워 넣은 글은 계속 돈다. 멈춘 행은 pending으로 기다렸다 풀리면 간다(I2) (지키는 곳: `src/ops/freeze.ts`, `src/core/mailbox-types.ts`, `src/core/mailbox.ts`, `src/monitors/scheduler.ts`, `src/lanes/pr-land.ts`, `src/lanes/trigger.ts`(닫힌 레인 스레드의 `[자동 후속]` 머리말), `src/lanes/manager-result.ts`(머지 되돌림 보류)) | `test/freeze.test.ts`, `test/recovery.test.ts`, `test/lane-followup-quote.test.ts`, `test/lane-pause-landing.test.ts` |
+| I18 | 동결(`jabbu-pocket freeze`)은 파일이 있으면(읽지 못해도) 켜진 것이다. 켜지면 자율 행(모니터·레인·피어, `[자동 후속]` 글)·`jabbu_dispatch`·자동 머지가 멈추고, 오너의 대화 턴과 오너가 손으로 끼워 넣은 글은 계속 돈다. 멈춘 행은 pending으로 기다렸다 풀리면 간다(I2) (지키는 곳: `src/ops/freeze.ts`, `src/core/mailbox-types.ts`, `src/core/mailbox.ts`, `src/monitors/scheduler.ts`, `src/lanes/pr-land.ts`, `src/lanes/trigger.ts`(닫힌 레인 스레드의 `[자동 후속]` 머리말), `src/lanes/manager-result.ts`(머지 되돌림 보류)) | `test/freeze.test.ts`, `test/recovery.test.ts`, `test/lane-followup-quote.test.ts`, `test/lane-pause-landing.test.ts` |
 | I19 | 자동 머지는 같은 변경을 기준 브랜치에 많아야 한 번 넣는다. 올린 커밋의 필수 검사가 초록일 때만 그 커밋에 머지한다. 자동 요청은 머지 직전에 정지(`autoland.hold`)와 정책을 다시 보고, 지금 기준과 합친 결과가 완료 때보다 높은 위험 하한의 파일을 바꾸면 멈춘다(`mergedRiskRise`). 레인의 작업이 기준 브랜치에 모두 있을 때만(`workLanded`) 반영으로 적고 브랜치를 지운다. 시작할 때 기준이 앞서 있으면, 합쳐도 충돌이 없고 필수 검사가 `pull_request`로 돈다고 확인될 때만 같은 커밋으로 계속 가고 아니면 워커에게 되돌린다. 그런 저장소에서는 `pull_request` 실행이 통과해야 초록이다. 검사를 기다리는 동안 기준과 충돌하게 되면 되돌리고, 초록이 된 뒤에는 충돌을 다시 보지 않는다(§6). 멈춘(`held`) 머지는 스스로 다시 시도하지 않는다. 보호 구역(§4)에 닿은 변경은 위험 하한을 올리고 내리지 않는다 (지키는 곳: 표 아래 I19 각주) | TLA+ `LandAtMostOnce`·`NoMergeOnRedMain`·`HeldNotRetried`·`StaleBaseReworked`(한 번만 머지, 초록일 때만 머지, 충돌하거나 시험을 확인할 수 없는 앞선 기준 되돌림, 멈춘 머지), `test/lane-pr-land-open.test.ts`·`test/lane-pr-land-poll.test.ts`, `test/lane-landing-ci-verdict.test.ts`(CI 판정), `test/lane-landing-holds.test.ts`(머지 직전 재확인), `test/lane-landing-work-reached.test.ts`·`test/lane-land-judge-outside.test.ts`(작업이 모두 있는지), `test/lane-land-judge-ci.test.ts`(재사용 워크플로), `test/lane-land-judge-merged.test.ts`(합친 결과의 하한) |
 | I20 | 모니터 슬롯(모니터, 예정 시각)은 사건 하나다. 틱이 겹치거나 커서가 되감겨도 두 번 깨우지 않는다 (지키는 곳: `src/monitors/ledger.ts`, `src/monitors/scheduler.ts`) | `test/monitors.test.ts` |
 | I21 | 상태 파일은 임시 파일에 쓴 뒤 rename으로 바꾸고(`src/atomic-write.ts`), 쓰는 길에서 심볼릭 링크를 따라가지 않는다. 손으로 짠 tmp+rename은 새로 넣지 않는다 | `test/atomic-write.test.ts`, `src/dev/check-patterns.ts` |
@@ -310,7 +309,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 26 | 26 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 13 | 13 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 42 | 42 | `src/config-keys.ts`가 선언한 최상위 키 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 40 | 40 | `src/config-keys.ts`가 선언한 최상위 키 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 20 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |
@@ -347,7 +346,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 - omp·agy 말고 세 번째 에이전트 런타임. Windows 네이티브 데몬(Linux와 WSL2만. Windows는 정적 검사와 스모크만 돈다).
 - 모델을 따로 띄워 두는 감시자. 감시·점검·알림은 코드가 하고(I27), 판단이 필요할 때만 그 대화의 턴을 연다.
 
-선택 기능(agy, `!council`, 원격 호스트 위임)은 켜면 §3의 불변식을 똑같이 지킨다. 느슨한 길을 두지 않는다.
+선택 기능(agy, `!council`)은 켜면 §3의 불변식을 똑같이 지킨다. 느슨한 길을 두지 않는다.
 
 ## 11. 결정 기록
 

@@ -36,25 +36,6 @@ export function resolveWorkerTier(
 	};
 }
 
-/**
- * The worker's omp arguments with its model: every `--model <v>` / `--model=<v>` of the configured arguments gives way
- * to one trailing `--model <model>`. A null model leaves the configured arguments exactly as they are.
- */
-export function withWorkerModel(args: readonly string[] | undefined, model: string | null): string[] | undefined {
-	if (model === null) return args === undefined ? undefined : [...args];
-	const kept: string[] = [];
-	const list = args ?? [];
-	for (let i = 0; i < list.length; i++) {
-		const arg = list[i] as string;
-		if (arg === "--model") {
-			i++; // its value goes with it
-		} else if (!arg.startsWith("--model=")) {
-			kept.push(arg);
-		}
-	}
-	return [...kept, "--model", model];
-}
-
 /** The card line of a lane's worker; undefined for a lane registered before tiers existed. */
 export function workerLine(row: {
 	tier: LaneModelTier | null;

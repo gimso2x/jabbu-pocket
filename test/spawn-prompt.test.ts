@@ -1088,7 +1088,6 @@ describe("context-map", () => {
 				ompExecutable: "omp",
 				homeDir: home,
 				workspaceDir: join(home, "work"),
-				dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 				log: { info() {}, warn() {} },
 			}).description;
 

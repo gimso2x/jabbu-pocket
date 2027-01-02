@@ -11,7 +11,6 @@ import {
 	platformOfConversationId,
 } from "../core/origin-key";
 import { isTaskOrigin, LANE_ORIGIN_PREFIX, MONITOR_ORIGIN_PREFIX, monitorOrigin } from "../core/origin-prefixes";
-import { previewLine } from "../core/preview-line";
 import { COMMAND_OP_REF, parseCommand } from "../core/types";
 import { stripToolCallMarkup } from "../omp/tool-markup";
 import type { ApprovalDetail, ApprovalInput, AutoChoiceInput, ExpiredApproval } from "../safety/approval";
@@ -31,7 +30,6 @@ import {
 	type OriginRow,
 	type OriginSettings,
 	type RecallCandidate,
-	type WorkerPromptInput,
 } from "./db-rows";
 import { PEER_CALL_KEEP_MS, SCHEMA } from "./db-schema";
 import {
@@ -226,13 +224,6 @@ interface OwnerHome {
 	platform: ChatPlatform;
 	conversationId: string;
 }
-
-/** Rows kept per agent. */
-const WORKER_PROMPT_ROWS_KEPT = 20;
-/** Rows older than this are dropped on the next record. */
-const WORKER_PROMPT_KEEP_MS = 30 * 24 * 60 * 60_000;
-/** Longest stored preview. */
-export const WORKER_PROMPT_PREVIEW_CHARS = 120;
 
 /** The registry keeps the newest entries only; a lane that lives for weeks must not grow without bound. */
 const MAX_LANE_HISTORY = 200;
@@ -1437,28 +1428,6 @@ export class Store {
 	/** Marks the scope's open incidents resolved, so the same condition re-alerts when it comes back. */
 	resolveAlertIncidents(scope: string): void {
 		resolveIncidents(this.db, "alert_incidents", scope, this.clock.now());
-	}
-
-	// ---- worker prompts (dashboard 마지막 지시) ----
-
-	/**
-	 * Records one prompt a worker took as a masked one-line preview, then keeps the agent's newest
-	 * `WORKER_PROMPT_ROWS_KEPT` rows and drops every row older than `WORKER_PROMPT_KEEP_MS`.
-	 */
-	recordWorkerPrompt(input: WorkerPromptInput): void {
-		const now = this.clock.now();
-		const { agent, kind, originKey } = input;
-		const preview = previewLine(input.text, undefined, WORKER_PROMPT_PREVIEW_CHARS);
-		this.db.transaction(() => {
-			// `herdr_prompts` is a historical table name (D15): it holds the prompts of every worker runtime.
-			insertInto(this.db, "herdr_prompts", { host: input.host ?? "", agent, kind, preview, originKey, at: now });
-			this.db
-				.query(
-					"DELETE FROM herdr_prompts WHERE agent = ? AND id NOT IN (SELECT id FROM herdr_prompts WHERE agent = ? ORDER BY id DESC LIMIT ?)",
-				)
-				.run(input.agent, input.agent, WORKER_PROMPT_ROWS_KEPT);
-			this.db.query("DELETE FROM herdr_prompts WHERE at < ?").run(now - WORKER_PROMPT_KEEP_MS);
-		})();
 	}
 
 	// ---- wiki result notes ----

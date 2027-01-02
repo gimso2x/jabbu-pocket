@@ -18,7 +18,7 @@ export function removedDispatchArg(params: Record<string, unknown>): string | un
 }
 
 /** A `mode=worker` call with no `host`: local workers were TASK workers only, so there is nothing to start or read. */
-export const LOCAL_WORKER_REMOVED = `로컬 worker는 없습니다(원격 worker는 host와 name을 주세요). ${TASK_REMOVED_NOTICE}`;
+export const LOCAL_WORKER_REMOVED = `worker 실행 방식은 없습니다. ${TASK_REMOVED_NOTICE}`;
 
 /** Button ids of TASK cards already posted (`jabbu:task:<action>:<id>`). */
 const REMOVED_TASK_BUTTON_PREFIX = "jabbu:task:";

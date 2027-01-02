@@ -144,19 +144,17 @@ describe("removed TASK path: old dispatch arguments", () => {
 		for (const dir of repos) removeRepoAndWorktrees(dir);
 	});
 
-	/** `jabbu_dispatch` whose every side-effect dependency (process runner, prompt record) records a call. */
+	/** `jabbu_dispatch` whose every side-effect dependency (process runner, log) records a call. */
 	function tool() {
 		const deps: DispatchToolDeps = {
 			originKey: "discord/dm/200000000000000001",
 			ompExecutable: "omp",
 			homeDir: "/h",
 			workspaceDir: repo,
-			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh" } }),
 			run: async (cmd) => {
 				calls.push(`run ${cmd.join(" ")}`);
 				return { code: 0, stdout: "{}", timedOut: false };
 			},
-			recordPrompt: () => calls.push("recordPrompt"),
 			log: { info: (event) => calls.push(`info ${event}`), warn: (event) => calls.push(`warn ${event}`) },
 		};
 		return buildDispatchTool(deps);
@@ -469,20 +467,9 @@ describe("removed TASK path: removed config keys", () => {
 		throw new Error("config loaded");
 	}
 
-	const HOST = { ssh: "wsl-ssh" };
 	const cases: Array<[string, string, Record<string, unknown>]> = [
 		["workerAgy", "workerAgy", { workerAgy: { enabled: true } }],
 		["workerOmpArgs", "workerOmpArgs", { workerOmpArgs: ["--x"] }],
-		[
-			"dispatchHosts.<h>.recordsDir",
-			"dispatchHosts.wsl.recordsDir",
-			{ dispatchHosts: { wsl: { ...HOST, recordsDir: "/r/rec" } } },
-		],
-		[
-			"dispatchHosts.<h>.branchRules",
-			"dispatchHosts.wsl.branchRules",
-			{ dispatchHosts: { wsl: { ...HOST, branchRules: [{ pattern: "task/*" }] } } },
-		],
 	];
 
 	for (const [label, field, extra] of cases) {
@@ -494,7 +481,7 @@ describe("removed TASK path: removed config keys", () => {
 		});
 	}
 
-	test("recordsRepo, taskAutoLand (repos, maxRisk, review), dispatchPool and dispatchHosts without the removed keys still load", () => {
+	test("recordsRepo and taskAutoLand (repos, maxRisk, review) without the removed keys still load", () => {
 		const repo = makeRepo(repos);
 		const config = load(
 			{
@@ -504,8 +491,6 @@ describe("removed TASK path: removed config keys", () => {
 					maxRisk: "L1",
 					review: { model: "glm/glm-5.4:low" },
 				},
-				dispatchPool: { defaultAuto: true },
-				dispatchHosts: { wsl: { ...HOST, workDir: "/work" } },
 			},
 			false,
 		);
@@ -513,9 +498,5 @@ describe("removed TASK path: removed config keys", () => {
 		expect(config.taskAutoLand?.repos).toEqual([repo]);
 		expect(config.taskAutoLand?.maxRisk).toBe("L1");
 		expect(config.taskAutoLand?.review?.model).toBe("glm/glm-5.4:low");
-		expect(config.dispatchPool).toBeDefined();
-		expect(config.dispatchHosts?.wsl?.workDir).toBe("/work");
-		expect(config.dispatchHosts?.wsl).not.toHaveProperty("recordsDir");
-		expect(config.dispatchHosts?.wsl).not.toHaveProperty("branchRules");
 	});
 });

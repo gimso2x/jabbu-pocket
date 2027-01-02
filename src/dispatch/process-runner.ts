@@ -18,7 +18,7 @@ const TERM_GRACE_MS = 5_000;
 
 const CUT_HIGH_HALF = /[\uD800-\uDBFF]$/; // a head cut never keeps the high half of a split pair
 /** A tail cut never starts on its low half. */
-export const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
+const CUT_LOW_HALF = /^[\uDC00-\uDFFF]/;
 
 /** "deadline" when an abort reason is a timeout (an `AbortSignal.timeout` deadline), else "caller". */
 const abortSourceOf = (reason: unknown): "deadline" | "caller" =>

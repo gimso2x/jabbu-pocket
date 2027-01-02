@@ -1,10 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, linkSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { remoteSshArgv } from "../src/core/remote-shell";
 import { createDispatchAudit } from "../src/dispatch/audit";
-import { type SshOmpRow, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
-import { buildDispatchTool } from "../src/dispatch/tool";
+import { remoteShellQuote } from "../src/dispatch/omp";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
 import { createLaneHostOps } from "../src/lanes/host";
 import { LaneInputError } from "../src/lanes/manager-constants";
@@ -24,27 +22,6 @@ import { type LaneHarness, laneHarness, removeRepoAndWorktrees } from "./helpers
 import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const mkTemp = useTempDirs();
-
-/** A dispatch tool over a bot home whose ssh-omp `exists` probe finds `agents`; `calls` records every spawned command. */
-function dispatchToolFor(home: string, agents: string[] = []) {
-	const calls: string[] = [];
-	const built = buildDispatchTool({
-		originKey: "discord/dm/200000000000000001",
-		ompExecutable: "omp",
-		homeDir: home,
-		workspaceDir: join(home, "workspace"),
-		dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-		log: { info() {}, warn() {} },
-		run: async (cmd) => {
-			const line = cmd.join(" ");
-			calls.push(line);
-			// ssh-omp's `exists` script prints YES when the agent's dir or unit is there.
-			const stdout = line.includes("echo YES") ? (agents.some((name) => line.includes(name)) ? "YES" : "NO") : "{}";
-			return { code: 0, stdout, timedOut: false };
-		},
-	});
-	return { built, calls };
-}
 
 describe("qa-z-safety", () => {
 	// QA qa-z safety fixes. Numbers are the plan's triage numbers.
@@ -163,38 +140,6 @@ describe("qa-z-safety", () => {
 		const { prompt, errors } = guarded(dir, soul);
 		expect(prompt).toContain("PLAIN-SOUL");
 		expect(errors).toEqual([]);
-	});
-
-	const signal = new AbortController().signal;
-	const home = tempDir("jabbu-qaz-home-");
-	mkdirSync(join(home, "secrets"), { recursive: true });
-	mkdirSync(join(home, "work"), { recursive: true });
-	symlinkSync(join(home, "secrets"), join(home, "work", "link"));
-
-	const tool = (agents: string[] = []) => dispatchToolFor(home, agents);
-
-	test("#97 a cwd below a symlink to secrets is refused for a remote worker before any process", async () => {
-		for (const cwd of ["~/.jabbu/secrets/newsub", "/home/u/.jabbu-x/secrets/a/b"]) {
-			const { built, calls } = tool();
-			await expect(built.execute({ host: "wsl", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
-				"비밀 디렉터리",
-			);
-			expect(calls).toEqual([]);
-		}
-	});
-
-	test("#46 a malformed name is refused for a remote read and a remote follow-up, not only a new start", async () => {
-		for (const task of [undefined, "다음 단계"]) {
-			const { built, calls } = tool(["Bad Name"]);
-			await expect(built.execute({ host: "wsl", name: "Bad Name", task }, { signal })).rejects.toThrow("name은 소문자");
-			expect(calls).toEqual([]);
-		}
-	});
-
-	test("#98 a follow-up to a running remote agent with a TASKID-shaped name stays allowed", async () => {
-		const { built } = tool(["t-20261112-01"]);
-		const text = String(await built.execute({ host: "wsl", name: "t-20261112-01", task: "다음 단계" }, { signal }));
-		expect(text).toContain("후속 지시를 wsl/t-20261112-01에 전달했습니다");
 	});
 
 	const BEGIN = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
@@ -592,14 +537,6 @@ describe("qa-tuv-secrets", () => {
 	const BODY = "Zq9W";
 	const SK = `sk-${BODY.repeat(20)}`;
 	const JWT = `eyJ${BODY.repeat(4)}.eyJ${BODY.repeat(4)}.${BODY.repeat(8)}`;
-	/** A 13-line PEM private key (fake body); the marker words are joined at run time so the source holds no key shape. */
-	const PEM_LABEL = ["RSA", "PRIVATE", "KEY"].join(" ");
-	const PEM = [
-		`-----BEGIN ${PEM_LABEL}-----`,
-		...Array.from({ length: 11 }, (_, i) => `${BODY.repeat(16)}${i}`),
-		`-----END ${PEM_LABEL}-----`,
-	].join("\n");
-
 	/** Filler: not hex, so it never reads as a commit hash. */
 	const FILL = "z";
 	/** `lead`, filler, then `token`: `slice(0, cut)` of it ends `keep` characters into the token. */
@@ -611,29 +548,15 @@ describe("qa-tuv-secrets", () => {
 		expect(text).not.toContain("PRIVATE KEY");
 	};
 
-	const answer = `작업 중 이 키를 찾았습니다:\n${PEM}\n이 키를 지워도 될까요?`;
-
-	test("a remote worker's last answer read from its session file comes back masked", async () => {
-		const replies = [
-			"STATE inactive\nSESS-PATH /s/a.jsonl\n",
-			JSON.stringify({
-				lines: [
-					JSON.stringify({
-						type: "message",
-						message: { role: "assistant", content: [{ type: "text", text: answer }] },
-					}),
-				],
-			}),
-		];
-		const read = await sshOmpRuntime<SshOmpRow>(() => ({
-			sshTarget: "h",
-			run: async () => ({ code: 0, stdout: replies.shift() ?? "", timedOut: false }),
-		})).read({ agent: "t-1", worktree: "/w", workerModel: null });
-		expect(read.ok).toBe(true);
-		expectMasked(read.output ?? "");
-		expect(read.output).toEndWith("이 키를 지워도 될까요?");
-		expect(replies).toEqual([]);
-	});
+	/** The argv of an ssh call, every remote word quoted. */
+	const sshArgv = (...words: string[]): string[] => [
+		"ssh",
+		"-o",
+		"BatchMode=yes",
+		"--",
+		"wsl",
+		...words.map(remoteShellQuote),
+	];
 
 	const recorded = (cmd: string[]): string[] => {
 		const lines: string[] = [];
@@ -646,55 +569,15 @@ describe("qa-tuv-secrets", () => {
 	};
 
 	test("an ssh remote argument holding access_token='…' is written masked", () => {
-		const [line] = recorded(
-			remoteSshArgv("wsl", "omp", ["-p", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`]),
-		);
+		const [line] = recorded(sshArgv("omp", "-p", "x", `curl -d access_token='${BODY.repeat(6)}' https://a`));
 		expect(line).toBeDefined();
 		expect(line).not.toContain(BODY);
 		expect(line).toContain("[REDACTED]");
 	});
 
 	test("a remote argument without a secret keeps its quoting", () => {
-		const [line] = recorded(remoteSshArgv("wsl", "omp", ["-p", "x", "it's fine"]));
+		const [line] = recorded(sshArgv("omp", "-p", "x", "it's fine"));
 		expect(JSON.parse(line as string).cmd).toBe(`'omp' '-p' 'x' 'it'\\''s fine'`);
-	});
-
-	describe("결함 4: 워커 cwd가 비밀 디렉터리", () => {
-		const signal = new AbortController().signal;
-		const home = mkTemp("jabbu-qa-tuv-home-");
-		mkdirSync(join(home, "secrets", "sub"), { recursive: true });
-		mkdirSync(join(home, "work"), { recursive: true });
-		symlinkSync(join(home, "secrets"), join(home, "work", "link"));
-
-		const tool = () => dispatchToolFor(home);
-
-		test("a remote cwd with a `secrets` path component or home credential store is refused before any process", async () => {
-			for (const cwd of [
-				"~/.jabbu/secrets",
-				"/home/u/.jabbu-x/secrets/a",
-				"~/.ssh",
-				"/home/u/.aws/keys",
-				"/home/u/.config/gh",
-				"/home/u/.omp/agent",
-			]) {
-				const { built, calls } = tool();
-				await expect(built.execute({ host: "wsl", name: "x", task: "t", cwd }, { signal })).rejects.toThrow(
-					"비밀 디렉터리",
-				);
-				expect(calls).toEqual([]);
-			}
-		});
-
-		test("an ordinary remote cwd still starts the worker; a worker call without a host is refused", async () => {
-			const { built, calls } = tool();
-			await built.execute({ host: "wsl", name: "x", task: "t", cwd: "/home/u/work" }, { signal });
-			expect(calls.length).toBeGreaterThan(0);
-			const local = tool();
-			await expect(
-				local.built.execute({ mode: "worker", name: "x", task: "t", cwd: join(home, "work") }, { signal }),
-			).rejects.toThrow("로컬 worker는 없습니다");
-			expect(local.calls).toEqual([]);
-		});
 	});
 
 	describe("결함 5: 자른 뒤 가리던 오류·증거 문구", () => {

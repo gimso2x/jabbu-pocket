@@ -30,9 +30,6 @@ export interface HostMetricsInfo {
 	browsers: BrowserBreakdown;
 }
 
-/** Pool nodes map their probe fields into this view (`hm`), so browsers may be unknown. */
-export type HostMetricsBodyView = Omit<HostMetricsInfo, "browsers"> & { browsers?: BrowserBreakdown };
-
 export interface HostMetricsOptions {
 	platform?: NodeJS.Platform;
 	meminfoPath?: string;

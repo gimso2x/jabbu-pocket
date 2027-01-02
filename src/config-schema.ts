@@ -29,7 +29,6 @@ export interface ConfigWarning {
 	field: string;
 	reason:
 		| "unknown_key"
-		| "unsafe_name"
 		| "unusable"
 		| "config_key_ignored"
 		| "unknown_thinking_level"

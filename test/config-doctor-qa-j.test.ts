@@ -3,12 +3,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctorCommand } from "../src/cli/index";
 import { unitsCommand } from "../src/cli/units";
-import { loadConfig } from "../src/config";
 import { checkBackupBundle } from "../src/daemon/doctor";
-import { NONINTERACTIVE_GIT_ENV } from "../src/omp/env";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { runBackup, STAMP_FILE } from "../src/ops/backup";
 import { collectGates } from "../src/ops/gates";
 import { renderUnit } from "../src/ops/units-render";
@@ -104,64 +100,12 @@ describe("gate stamps (qa-j #17 #18)", () => {
 	});
 });
 
-describe("doctor (qa-j #11 #12 #13 #107)", () => {
+describe("doctor (qa-j #13)", () => {
 	let home: TestHome;
 	beforeEach(() => {
 		home = makeHome("jabbu-qa-j-doctor-");
 	});
 	afterEach(() => home.remove());
-
-	function writeHosts(entry: Record<string, unknown>): void {
-		const path = join(home.dir, "config.json");
-		const config = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...config, dispatchHosts: { h: { ssh: "h", ...entry } } }), {
-			mode: 0o600,
-		});
-	}
-
-	test("#11 #107 an empty or control-character workDir fails config validation", () => {
-		for (const entry of [{ workDir: "" }, { workDir: "/a\u0000b" }]) {
-			writeHosts(entry);
-			const field = Object.keys(entry)[0];
-			expect(() => loadConfig(home.dir), JSON.stringify(entry)).toThrow(`dispatchHosts.h.${field}`);
-		}
-		writeHosts({ workDir: "~/w" });
-		expect(loadConfig(home.dir).dispatchHosts?.h?.workDir).toBe("~/w");
-	});
-
-	test("#12 doctor's ssh children get no Slack, bot or inherited git variables, only the non-interactive git ones", async () => {
-		writeHosts({ runtime: "ssh-omp" });
-		const seen: Array<Record<string, string> | undefined> = [];
-		const run: ProcessRunner = async (_cmd, opts) => {
-			seen.push(opts.env);
-			return { code: 0, stdout: "", stderr: "", timedOut: false };
-		};
-		const saved = {
-			SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN,
-			JABBU_HOME: process.env.JABBU_HOME,
-			GIT_DIR: process.env.GIT_DIR,
-			GIT_EDITOR: process.env.GIT_EDITOR,
-		};
-		process.env.GIT_DIR = "/nonexistent/redirected.git";
-		process.env.GIT_EDITOR = "vim";
-		process.env.SLACK_BOT_TOKEN = "xoxb-TEST-0";
-		process.env.JABBU_HOME = home.dir;
-		try {
-			await doctorCommand(home.dir, () => {}, { doctor: async () => 0, run });
-		} finally {
-			for (const [key, value] of Object.entries(saved)) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-		}
-		expect(seen).toHaveLength(2);
-		for (const env of seen) {
-			expect(env).toBeDefined();
-			expect(
-				Object.fromEntries(Object.entries(env ?? {}).filter(([key]) => /^(SLACK_|JABBU_|GIT_|GCM_)/.test(key))),
-			).toEqual(NONINTERACTIVE_GIT_ENV);
-		}
-	});
 
 	test("#13 a control character in the stamp's bundle name is escaped on the doctor line", () => {
 		seedDb(home.dir);

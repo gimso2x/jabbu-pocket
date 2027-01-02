@@ -107,17 +107,6 @@ export interface RecallCandidate {
 	opRef: string | null;
 }
 
-/** One prompt a worker took; `host` null = the local machine. */
-export interface WorkerPromptInput {
-	host: string | null;
-	agent: string;
-	/** start: a new agent (a resume that starts one too) · followup: a prompt to a running one · remind: the sweep's nudge. */
-	kind: "start" | "followup" | "remind";
-	/** The prompt as sent; only its masked preview is stored. */
-	text: string;
-	originKey: string | null;
-}
-
 /**
  * Approval card ledger. `originKey`/`originThreadRef` map a card back to the conversation that asked (NULL on rows
  * from before the mapping existed), `replyTs`/`replyText` hold the owner's thread reply that settled it as `replied`.
