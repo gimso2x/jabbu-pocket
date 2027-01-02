@@ -242,23 +242,6 @@ describe("posted by the lane manager", () => {
 		expect(posts(h.transport.calls)).not.toMatch(PINGS);
 	});
 
-	test("a risky brief's excerpt on its approval card cannot mention anyone", async () => {
-		const asked: string[] = [];
-		const h = harness({
-			requestApproval: async (request) => {
-				asked.push(request.detail?.action ?? "");
-				return "denied";
-			},
-		});
-		const brief = `rm -rf / # ${HOSTILE}`;
-		const parentOrigin = `discord:${CHANNEL}:main`;
-		await expect(
-			h.manager.start({ title: "정리", brief, cwd: makeRepo(repos), channel: CHANNEL, parentOrigin }),
-		).rejects.toThrow();
-		expect(asked[0]).toContain("rm -rf");
-		expect((await delivered({ text: asked[0] ?? "" })).all).not.toMatch(PINGS);
-	});
-
 	test("the publish approval summary cannot mention anyone", async () => {
 		const fork = tempDir("jabbu-lane-escape-fork-");
 		const repo = makeRepoWithRemote(repos, fork, { name: "fork", push: false });

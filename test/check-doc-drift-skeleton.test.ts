@@ -468,13 +468,13 @@ describe("check-doc-drift-values", () => {
 	const tokens = (found: { token: string }[]) => found.map((f) => f.token);
 
 	describe("설정 하위 키", () => {
-		const keyNames = new Map([["dispatchHosts", new Set(["*", "ssh", "pool", "weight", "maxWorkers"])]]);
+		const keyNames = new Map([["council", new Set(["*", "ssh", "pool", "weight", "maxWorkers"])]]);
 
 		test("코드 조각에 없는 하위 키를 잡고, `*`와 설명 문장 속 낱말은 세지 않는다", () => {
 			const found = checkSubKeys(keyNames, [
 				doc("docs/guide.md", "`ssh`·`pool` 지원. weight 와 maxWorkers 는 문장 속"),
 			]);
-			expect(tokens(found)).toEqual(["dispatchHosts.…weight", "dispatchHosts.…maxWorkers"]);
+			expect(tokens(found)).toEqual(["council.…weight", "council.…maxWorkers"]);
 		});
 
 		test("인라인 백틱이나 펜스 안에 모두 있으면 잡지 않고, 목록 밖 루트는 보지 않는다", () => {
@@ -577,10 +577,10 @@ describe("check-doc-drift-values", () => {
 				doc("docs/architecture.md", "| `src/core/` | 코어 |"),
 				doc("docs/guide.md", "`JABBU_HOME` 게이트 3/19개 열림 `ssh`"),
 			];
-			const keyNames = new Map([["dispatchHosts", new Set(["ssh", "weight"])]]);
+			const keyNames = new Map([["council", new Set(["ssh", "weight"])]]);
 			const found = checkValueDrift(docs, { root, keyNames, gates: ["a", "b"] });
 			expect(found.map((f) => `${f.kind} ${f.token}`).sort()).toEqual([
-				"config-subkey dispatchHosts.…weight",
+				"config-subkey council.…weight",
 				"env JABBU_LOG_LEVEL",
 				"gate 게이트 3/19개 열림",
 				"module-map src/brief/",
@@ -592,7 +592,7 @@ describe("check-doc-drift-values", () => {
 				doc("docs/architecture.md", "`src/core/` `src/brief/`"),
 				doc("docs/guide.md", "`JABBU_HOME` `JABBU_LOG_LEVEL` 게이트 1/2개 열림 `ssh` `weight`"),
 			];
-			const keyNames = new Map([["dispatchHosts", new Set(["ssh", "weight"])]]);
+			const keyNames = new Map([["council", new Set(["ssh", "weight"])]]);
 			expect(checkValueDrift(docs, { root, keyNames, gates: ["a", "b"] })).toEqual([]);
 		});
 	});
