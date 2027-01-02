@@ -11,9 +11,7 @@ const MAX_PAGES = 20;
 export const CLOCK_SKEW_MS = 5 * 60_000;
 
 export type HistoryLookup =
-	| { kind: "found"; messageId: string }
-	| { kind: "absent" }
-	| { kind: "unknown"; reason: string };
+	{ kind: "found"; messageId: string } | { kind: "absent" } | { kind: "unknown"; reason: string };
 
 export interface HistoryLookupInput {
 	channelId: string;

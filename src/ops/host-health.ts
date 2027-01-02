@@ -10,13 +10,7 @@ const HEALTH_TIMEOUT_MS = 3_000;
 const HEALTH_TAGS = ["OMP", "VER", "SDRUN", "CWD", "PROFILE"];
 
 export type HostHealthProblem =
-	| "ssh"
-	| "omp_missing"
-	| "systemd_run_missing"
-	| "cwd_missing"
-	| "cwd_not_dir"
-	| "profile_missing"
-	| "unparsable";
+	"ssh" | "omp_missing" | "systemd_run_missing" | "cwd_missing" | "cwd_not_dir" | "profile_missing" | "unparsable";
 
 /** One light check of a dispatch host: reachability, omp, systemd-run, working directory and omp profile. */
 export interface HostHealth {

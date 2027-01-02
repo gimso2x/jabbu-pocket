@@ -18,13 +18,7 @@ const COPY_TIMEOUT_MS = 20 * 60_000;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export type OffsiteErrorCode =
-	| "not_configured"
-	| "no_local_backup"
-	| "ssh_failed"
-	| "copy_failed"
-	| "sha_mismatch"
-	| "local_drift"
-	| "stamp_failed";
+	"not_configured" | "no_local_backup" | "ssh_failed" | "copy_failed" | "sha_mismatch" | "local_drift" | "stamp_failed";
 
 export class OffsiteError extends Error {
 	readonly code: OffsiteErrorCode;

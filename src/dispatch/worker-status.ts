@@ -5,8 +5,7 @@ export type WorkerAgentStatus = "idle" | "working" | "gone";
 
 /** `sessionPath`: the worker's omp session jsonl (absolute, `.jsonl`), when the runtime names one. */
 export type WorkerAgentStatusResult =
-	| { ok: true; status: WorkerAgentStatus; sessionPath?: string }
-	| { ok: false; error: string };
+	{ ok: true; status: WorkerAgentStatus; sessionPath?: string } | { ok: false; error: string };
 
 /** A delivered prompt; `unconfirmed`: the runtime took the text but saw no start — the text may or may not be in. */
 export type WorkerPromptResult = { ok: true } | { ok: false; error: string; unconfirmed?: true };

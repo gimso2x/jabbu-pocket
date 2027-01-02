@@ -11,14 +11,7 @@ CREATE INDEX IF NOT EXISTS followups_open_thread ON followups(thread_ref) WHERE 
 CREATE INDEX IF NOT EXISTS followups_open_expiry ON followups(expires_at) WHERE closed_at IS NULL;`;
 
 export type FollowupCloseReason =
-	| "injected"
-	| "disarmed"
-	| "expired"
-	| "reset"
-	| "fired"
-	| "peer_reply"
-	| "missed"
-	| "thread_gone";
+	"injected" | "disarmed" | "expired" | "reset" | "fired" | "peer_reply" | "missed" | "thread_gone";
 
 /** The columns a wait row uses. */
 const FOLLOWUPS = new Table("followups", {
