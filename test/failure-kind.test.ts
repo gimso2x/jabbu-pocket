@@ -747,7 +747,6 @@ describe("provider-limit-resolve", () => {
 			() => {},
 			createLogger({ sink: () => {}, clock, redact }),
 			{},
-			"Asia/Seoul",
 		);
 		opened.push(store);
 		store.ensureOrigin("discord/dm/1", "/s/discord/dm/1");
@@ -1119,7 +1118,6 @@ describe("notifyProviderLimit scope separation", () => {
 			() => {},
 			log,
 			{},
-			"Asia/Seoul",
 		);
 		const notices: string[] = [];
 		const adapter: ChannelAdapter = {

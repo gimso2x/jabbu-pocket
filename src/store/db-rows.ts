@@ -24,7 +24,7 @@ export type OriginSettings = Pick<OriginRow, "model" | "thinking">;
  * The inbound ledger. `sending` is written right before a prompt or steer; `uncertain` parks an input that may already
  * have reached the omp child. A ledger without either is rebuilt (`db-sending.ts`).
  */
-export const INBOUND_COLUMNS = {
+const INBOUND_COLUMNS = {
 	inboundId: col<number>("INTEGER PRIMARY KEY AUTOINCREMENT"),
 	platformMessageId: col<string>("TEXT NOT NULL UNIQUE"),
 	originKey: col<string>("TEXT NOT NULL REFERENCES origins(origin_key)"),

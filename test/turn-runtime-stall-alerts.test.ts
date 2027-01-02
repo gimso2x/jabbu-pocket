@@ -28,7 +28,6 @@ beforeEach(() => {
 		() => {},
 		createLogger({ sink: () => undefined, clock, redact }),
 		{},
-		"Asia/Seoul",
 	);
 });
 

@@ -145,7 +145,6 @@ describe("ledger identity and failure reason", () => {
 				() => {},
 				log,
 				{},
-				"Asia/Seoul",
 			);
 			opened.push(store);
 			store.ensureOrigin("o1", "/s/o1");
@@ -169,7 +168,6 @@ describe("ledger identity and failure reason", () => {
 				() => {},
 				createLogger({ sink: () => undefined, clock, redact: (s) => s }),
 				{},
-				"Asia/Seoul",
 			);
 			opened.push(store);
 			store.ensureOrigin("o1", "/s/o1");

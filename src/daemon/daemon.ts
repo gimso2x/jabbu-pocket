@@ -66,7 +66,6 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall, postOwnerText } from "./daemon-owner-post";
 import { PresetReload } from "./daemon-preset-reload";
-import { sweepPromises } from "./daemon-promises";
 import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
@@ -347,15 +346,9 @@ export class Daemon {
 		const crash = this.#options.crash ?? (() => undefined);
 		this.#heartbeat = new SweepHeartbeatWriter(config.homeDir);
 		installProcessAudit(createDispatchAudit({ homeDir: config.homeDir, log, now: () => this.#clock.now() }));
-		const store = new DaemonStore(
-			join(config.homeDir, "jabbu.db"),
-			this.#clock,
-			crash,
-			() => this.#nudgePump(),
-			log,
-			{ discord: config.channels.discord?.logChannelId },
-			config.timezone,
-		);
+		const store = new DaemonStore(join(config.homeDir, "jabbu.db"), this.#clock, crash, () => this.#nudgePump(), log, {
+			discord: config.channels.discord?.logChannelId,
+		});
 		store.setPeerCallPolicy(peerCallPolicyOf(config));
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
@@ -762,7 +755,6 @@ export class Daemon {
 				this.#log.error("monitor_tick_failed", { ...errorFields(error) });
 			}
 			await run("followup_sweep", () => sweepFollowups(this.#ctx));
-			await run("promise_sweep", () => sweepPromises(this.#ctx));
 			await run("idle_sweep", () => this.#startIdleSweep());
 			await run("preset_reload", () => this.#presetReload.recheck());
 			await run("wiki_notes", () => this.#maybeFlushWikiNotes());

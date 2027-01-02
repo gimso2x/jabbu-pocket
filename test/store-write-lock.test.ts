@@ -208,17 +208,6 @@ const MONITOR = {
 	overlap: "queue",
 	enabled: true,
 } as const;
-const PROMISE = {
-	originKey: ORIGIN,
-	deliveryId: 1,
-	sentence: 0,
-	turnOp: "op1",
-	epoch: 1,
-	said: "later",
-	dueAt: T0,
-	since: T0,
-	now: T0,
-};
 const CRON_TIMER = {
 	origin: ORIGIN,
 	threadRef: THREAD,
@@ -306,7 +295,6 @@ const cases: Record<string, (store: Store) => () => unknown> = {
 		s.followups.timers.claimOccurrence(s.followups.timers.arm(CRON_TIMER), 0, null);
 		return () => s.followups.timers.settleMissed(T0, () => {}).settled.length === 1;
 	},
-	"promises.insertAll": (s) => () => s.promises.insertAll([PROMISE]).length === 1,
 	"monitors.claimSlot": (s) => {
 		const { id } = s.monitors.addMonitor(MONITOR);
 		return () => s.monitors.claimSlot({ monitorId: id, slotAt: T0 }).status === "admitted";

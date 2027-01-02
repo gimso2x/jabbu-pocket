@@ -6,10 +6,11 @@ import { FOLLOWUPS_DUE_INDEX_DDL, TIMERS } from "./followup-timers";
 import { dropRemovedTables } from "./removed-tables";
 import { migrateOldNames } from "./rename-migration";
 
-/** Schema 13/15/21: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
+/** Schema 13/15/21/27: tables of removed features that nothing reads or writes; `dropRemovedTables` drops them on open. */
 const DROPPED_AT_13 = ["thread_mutes", "turn_feedback", "discord_board_posts", "delivery_posts", "turn_snapshots"];
 const DROPPED_AT_15 = ["conversation_purposes"];
 const DROPPED_AT_21 = ["web_messages"];
+const DROPPED_AT_27 = ["promises"];
 
 /**
  * The schema migrations every open runs after `SCHEMA` created what was missing: columns and indexes an older ledger
@@ -22,7 +23,7 @@ export function migrateSchema(db: Database): void {
 	addMissingColumns(db, "followups", TIMERS.declared);
 	db.run(FOLLOWUPS_DUE_INDEX_DDL);
 	addMissingColumns(db, "board_posts", BOARD_POSTS.declared);
-	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15, ...DROPPED_AT_21]);
+	dropRemovedTables(db, [...DROPPED_AT_13, ...DROPPED_AT_15, ...DROPPED_AT_21, ...DROPPED_AT_27]);
 	if (db.query("SELECT 1 FROM inbound WHERE thread_ref IS NULL LIMIT 1").get() !== null)
 		db.run("UPDATE inbound SET thread_ref = platform_message_id WHERE thread_ref IS NULL");
 	db.run(INBOUND_THREAD_INDEX_DDL);

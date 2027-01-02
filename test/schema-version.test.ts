@@ -106,8 +106,8 @@ describe("inbound uncertain migration", () => {
 			}>
 		).map((row) => row.name);
 
-	test("SCHEMA_VERSION is 26", () => {
-		expect(SCHEMA_VERSION).toBe(26);
+	test("SCHEMA_VERSION is 27", () => {
+		expect(SCHEMA_VERSION).toBe(27);
 	});
 
 	test("a version-10 inbound table (no 'sending') is rebuilt: every column kept, uncertain rows too, sending accepted", () => {
@@ -360,35 +360,29 @@ describe("delivery auto resend marker (schema 24)", () => {
 	});
 });
 
-describe("promise ledger (schema 25)", () => {
-	test("a version-24 ledger gains the promises table and its due index on open, and a stored promise reads back", () => {
-		open().close();
+describe("promise ledger removal (schema 27)", () => {
+	test("a version-26 ledger loses the promises table and its rows on open; other rows stay", () => {
+		const first = open();
+		first.ensureOrigin("o1", "/s/o1");
+		first.recordInbound({ originKey: "o1", platformMessageId: "m1", textRef: "r1" });
+		first.close();
 		const old = new Database(path);
-		old.run("DROP TABLE promises");
-		old.run("PRAGMA user_version = 24");
+		old.run(`CREATE TABLE promises (id INTEGER PRIMARY KEY AUTOINCREMENT, said TEXT NOT NULL, due_at INTEGER NOT NULL,
+			state TEXT NOT NULL)`);
+		old.run("CREATE INDEX promises_open_due ON promises(due_at) WHERE state = 'open'");
+		old.run("INSERT INTO promises (said, due_at, state) VALUES ('30분 뒤에 알려드릴게요', 5000, 'open')");
+		old.run("PRAGMA user_version = 26");
 		old.close();
+
 		const store = open();
-		const ids = store.promises.insertAll([
-			{
-				originKey: "discord/dm/200000000000000001",
-				deliveryId: 1,
-				sentence: 0,
-				turnOp: "op-1",
-				epoch: 1,
-				said: "30분 뒤에 알려드릴게요",
-				dueAt: 5_000,
-				since: 1_000,
-				now: 1_000,
-			},
-		]);
-		expect(ids).toEqual([1]);
-		expect(store.promises.due(5_000, 0).map((row) => row.said)).toEqual(["30분 뒤에 알려드릴게요"]);
+		expect(store.getInbound("m1")).toMatchObject({ originKey: "o1", textRef: "r1", state: "pending" });
 		store.close();
-		expect(userVersion(path)).toBe(SCHEMA_VERSION);
+
+		expect(userVersion(path)).toBe(27);
 		const db = new Database(path, { readonly: true });
-		const indexes = (db.query("PRAGMA index_list(promises)").all() as Array<{ name: string }>).map((i) => i.name);
+		const left = db.query("SELECT name FROM sqlite_master WHERE name IN ('promises', 'promises_open_due')").all();
 		db.close();
-		expect(indexes).toContain("promises_open_due");
+		expect(left).toEqual([]);
 	});
 });
 
