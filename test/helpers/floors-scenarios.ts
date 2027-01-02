@@ -15,6 +15,7 @@ const SURFACE: FloorsSurface = {
 	timezone: { name: "Asia/Seoul", offset: "+09:00" },
 	peers: [{ name: "봇", mention: "<@5>" }],
 	inlineChannel: true,
+	onboarding: "ONBOARDING-LINE",
 };
 
 /** Every floors text the prompt builders can give for the fixed inputs below, by scenario name; `language` undefined = the default. */

@@ -1,10 +1,12 @@
 /**
- * The end of an omp session jsonl: the last assistant message and the lines after it, read backwards line by line.
- * Shared by lane evidence, the core session readers and the dashboard.
+ * The end of an omp session jsonl (a worker's session file): the last assistant message and the lines after it,
+ * read backwards line by line on this machine or, through {@link LAST_ASSISTANT_PY}, on a remote one. Shared by the
+ * remote worker runtime (`ssh-omp-runtime.ts`), lane evidence, the core session readers and the dashboard.
  */
 import { realpathSync } from "node:fs";
 import { sep } from "node:path";
-import { scanLinesBackward } from "./tail-scan";
+import { redactThenClip } from "../redact";
+import { scanLinesBackward, TAIL_SCAN_CHUNK_BYTES } from "./tail-scan";
 import { isRecord } from "./type-guards";
 
 export type JsonRecord = Record<string, unknown>;
@@ -15,7 +17,7 @@ export interface AssistantTail {
 	after: JsonRecord[];
 }
 
-/** A session file is read back no further than this many bytes from its end (in `TAIL_SCAN_CHUNK_BYTES` steps). */
+/** A session file is read back no further than this many bytes from its end (in {@link TAIL_SCAN_CHUNK_BYTES} steps). */
 export const SESSION_TAIL_MAX_BYTES = 4 * 1024 * 1024;
 
 /** `file`'s real path stays inside `dir`'s real path; false when either vanished mid-scan, so a scan never throws. */
@@ -42,6 +44,17 @@ export function messageOf(line: JsonRecord | undefined): JsonRecord | undefined 
 	return line?.type === "message" && isRecord(line.message) ? line.message : undefined;
 }
 
+/** The last assistant message among whole, parsed lines (file order) and the readable lines after it. */
+export function lastAssistantIn(lines: ReadonlyArray<JsonRecord | undefined>): AssistantTail | undefined {
+	for (let i = lines.length - 1; i >= 0; i--) {
+		const message = messageOf(lines[i]);
+		if (message?.role === "assistant") {
+			return { message, after: lines.slice(i + 1).filter((line): line is JsonRecord => line !== undefined) };
+		}
+	}
+	return undefined;
+}
+
 /**
  * The last assistant message of a local session file and the lines after it, read backwards line by line
  * ({@link scanLinesBackward}): lines are decoded whole (UTF-8 safe), a half-written one is skipped. Undefined when no
@@ -65,6 +78,66 @@ export function readLastAssistant(path: string): AssistantTail | undefined {
 		SESSION_TAIL_MAX_BYTES,
 	);
 	return message === undefined ? undefined : { message, after: newest.reverse() };
+}
+
+/**
+ * The remote twin of {@link readLastAssistant}, run as `python3 -` with this program on stdin (the `{"path"}` argument
+ * is base64 JSON inside it, never an argv word). Prints one JSON object: `{"lines": [...]}` with the whole lines from
+ * the last assistant line to the end, `{"lines": null}` when none is within the byte cap, or `{"error": "..."}`.
+ */
+export const LAST_ASSISTANT_PY = `
+import base64, json, os, sys
+CHUNK = ${TAIL_SCAN_CHUNK_BYTES}
+MAX = ${SESSION_TAIL_MAX_BYTES}
+def is_assistant(raw):
+    try:
+        value = json.loads(raw)
+    except Exception:
+        return False
+    message = value.get("message") if isinstance(value, dict) and value.get("type") == "message" else None
+    return isinstance(message, dict) and message.get("role") == "assistant"
+def tail(path):
+    with open(path, "rb") as f:
+        pos = os.fstat(f.fileno()).st_size; consumed = 0; head = b""; after = []
+        while pos > 0 and consumed < MAX:
+            step = min(CHUNK, MAX - consumed, pos)
+            pos -= step
+            consumed += step
+            f.seek(pos)
+            parts = (f.read(step) + head).split(b"\\n")
+            head = parts.pop(0) if pos > 0 else b""
+            lines = [line for line in parts if line]
+            for i in range(len(lines) - 1, -1, -1):
+                if is_assistant(lines[i]):
+                    return [line.decode("utf-8", "replace") for line in lines[i:]] + after
+            after = [line.decode("utf-8", "replace") for line in lines] + after
+    return None
+def main():
+    args = json.loads(base64.b64decode(ARGS).decode("utf-8"))
+    try:
+        out = {"lines": tail(args["path"])}
+    except Exception as error:
+        # str(error) carries the failing path (remote home in a FileNotFoundError): report kind + strerror only.
+        out = {"error": f"{type(error).__name__}: {getattr(error, 'strerror', None) or 'session read failed'}"}
+    sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
+`;
+
+/** The whole `python3 -` program for one session path: {@link LAST_ASSISTANT_PY} with its argument, then the call. */
+export function lastAssistantProgram(path: string): string {
+	const args = Buffer.from(JSON.stringify({ path }), "utf8").toString("base64");
+	return `ARGS = "${args}"\n${LAST_ASSISTANT_PY}\nmain()\n`;
+}
+
+/** {@link LAST_ASSISTANT_PY} output read back as the same tail the local reader gives; throws on an error or bad output. */
+export function parseLastAssistantOutput(stdout: string): AssistantTail | undefined {
+	const parsed = parseSessionLine(stdout);
+	if (parsed === undefined) throw new Error("session tail output is not JSON");
+	// A reader error can carry a path: mask it here, so the owner reply and the logs only see the
+	// redacted form. The remote home root is already gone at the source (strerror only); this is the second layer.
+	if (typeof parsed.error === "string") throw new Error(redactThenClip(parsed.error, 200));
+	if (parsed.lines === null) return undefined;
+	if (!Array.isArray(parsed.lines)) throw new Error("session tail output has no lines");
+	return lastAssistantIn(parsed.lines.map((line) => (typeof line === "string" ? parseSessionLine(line) : undefined)));
 }
 
 /** A finished tool call of a session: the tool's name, whether it failed, and the text its result carried. */

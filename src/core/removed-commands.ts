@@ -11,8 +11,6 @@ const REMOVED_COMMANDS = {
 	thinking:
 		"`!preset`이나 설정의 `thinking`으로 정하세요. 예전에 고정한 값은 고정한 채널·스레드에서 `!preset 기본`으로 풉니다.",
 	fast: "대신할 명령은 없습니다. 더 빠른 답이 필요하면 `!model`로 모델을 바꾸세요.",
-	secret:
-		"비밀값은 채팅에 쓰지 말고 서버의 `<jabbu 홈>/secrets/<이름>` 파일(0600)에 직접 저장하세요. 새 값은 봇을 재시작해야 로그와 답변에서 가려집니다.",
 } as const;
 
 export type RemovedCommand = keyof typeof REMOVED_COMMANDS;

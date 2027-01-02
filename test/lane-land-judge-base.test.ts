@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { computeLaneChanges, laneChangedFiles } from "../src/lanes/changes";
+import { laneRange } from "../src/lanes/integrity";
 import { reviewSubject } from "../src/lanes/review";
 import { checkLaneScope } from "../src/lanes/scope";
-import { defaultGit, forkPoint } from "../src/lanes/verify";
+import { defaultGit } from "../src/lanes/verify";
 import type { LaneRow } from "../src/store/lane-rows";
 import { git, makeRepo } from "./helpers/git-fixtures";
 
@@ -123,7 +124,7 @@ describe("the base a lane's changes are judged from", () => {
 		expect(await checkLaneScope(lane, sha)).toEqual({ scopeViolations: undefined, scopeError: undefined });
 		const changes = await computeLaneChanges(lane, []);
 		expect(changes).toMatchObject({ files: 1, top: [{ path: "a.txt", added: 1, deleted: 0 }], baseDrift: [] });
-		expect((await forkPoint(defaultGit, repo, base, sha)).stdout.trim()).toBe(theirs);
+		expect((await laneRange(repo, { baseBranch: base }, sha, defaultGit)).from).toBe(theirs);
 		const prompt = await reviewPromptOf(repo, base, sha);
 		expect(prompt).toContain("a.txt");
 		expect(prompt).not.toContain("theirs.sh");
@@ -163,7 +164,7 @@ describe("the base a lane's changes are judged from", () => {
 		const sha = laneMerging(repo, base, local, theirs, "a.txt");
 		// `local` and `theirs` are both best common ancestors: a pull request into origin carries the local commit.
 		expect(await laneChangedFiles(repo, base, sha)).toEqual(["a.txt", "local.txt"]);
-		expect((await forkPoint(defaultGit, repo, base, sha)).stdout.trim()).toBe(theirs);
+		expect((await laneRange(repo, { baseBranch: base }, sha, defaultGit)).from).toBe(theirs);
 	});
 
 	test("without an origin ref the local base decides, as before", async () => {

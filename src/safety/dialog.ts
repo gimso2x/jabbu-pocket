@@ -93,6 +93,8 @@ export interface Item<T> {
 	refuses?(answer: T): string | undefined;
 	accepts?(reply: string): boolean;
 	takesFiles?(reply: string): boolean;
+	/** The option labels the owner confirmed with `answer` (the evidence `ownerClicks` keeps). */
+	confirmed(answer: T): readonly string[];
 }
 
 /** The items of one card and the words and responses around them. */
@@ -203,6 +205,8 @@ export function questionnaire<T>(broker: ApprovalBroker, origin: ApprovalOrigin,
 			answers[index] = read.answer;
 			touched = true;
 			warnings.delete(index);
+			// What the owner just confirmed (click, card reply or number); the deadline's picks never get here.
+			for (const label of item.confirmed(read.answer)) broker.ownerClicks.record(origin.originKey, label);
 			const next = answers.indexOf(undefined);
 			if (next !== -1) return { text: text(), notice: notice?.next(index, read.answer, next, buttoned.has(next)) };
 			const refused = refusal();

@@ -134,6 +134,12 @@ function fieldItem(field: FormField, index: number, many: boolean): Item<FormAns
 		},
 		// omp's submit rules, checked here.
 		refuses: (answer) => fieldProblem(field, fieldValue(field, answer)),
+		// A free-text Other never lands in the owner's clicks.
+		confirmed: (answer) => {
+			if (field.kind !== "choice" || !("checked" in answer) || answer.other !== undefined) return [];
+			if (toggle) return [show(field, answer)];
+			return answer.checked.map((option) => field.options[option]?.label ?? "").filter((label) => label !== "");
+		},
 	};
 }
 

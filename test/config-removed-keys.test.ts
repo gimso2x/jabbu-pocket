@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "../src/config";
 import type { Daemon } from "../src/daemon/daemon";
@@ -10,7 +10,6 @@ import { discordBinding, makeHome, type TestHome, WaitingDiscordTransport } from
 import { testDaemon } from "./helpers/disk";
 import { OFFLINE_DOCTOR } from "./helpers/doctor-network";
 import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
-import { makeRepo } from "./helpers/git-fixtures";
 
 const REMOVED_KEYS = [
 	{ field: "routines", reason: "config_key_ignored" },
@@ -19,7 +18,8 @@ const REMOVED_KEYS = [
 	{ field: "channels.discord.awayChannelIds", reason: "config_key_ignored" },
 	{ field: "channels.discord.laneForumId", reason: "config_key_ignored" },
 	{ field: "taskAutoLand.qa", reason: "config_key_ignored" },
-	{ field: "dispatchPool", reason: "config_key_ignored" },
+	{ field: "dispatchPool.qaOffload", reason: "config_key_ignored" },
+	{ field: "dispatchPool.qaFallbackLocal", reason: "config_key_ignored" },
 	{ field: "wikiNotes.turns", reason: "config_key_ignored" },
 	{ field: "quotaGate", reason: "config_key_ignored" },
 ] as const;
@@ -27,7 +27,6 @@ const REMOVED_KEYS = [
 describe("removed config keys (routines, tern, away, lane forum, lane QA, turn notes, quota gate)", () => {
 	let home: TestHome;
 	let daemon: Daemon | undefined;
-	const repos: string[] = [];
 
 	beforeEach(() => {
 		home = makeHome("jabbu-removed-keys-");
@@ -37,7 +36,6 @@ describe("removed config keys (routines, tern, away, lane forum, lane QA, turn n
 	afterEach(async () => {
 		await daemon?.stop();
 		home.remove();
-		for (const repo of repos.splice(0)) rmSync(repo, { recursive: true, force: true });
 	});
 
 	function writeConfig(extra: Record<string, unknown>, discordExtra: Record<string, unknown> = {}): void {
@@ -83,48 +81,8 @@ describe("removed config keys (routines, tern, away, lane forum, lane QA, turn n
 		expect(discord.awayChannelIds).toBeUndefined();
 		expect("laneForumId" in discord).toBe(false);
 		// The rest of each block still counts.
-		expect("dispatchPool" in cfg).toBe(false);
+		expect(cfg.dispatchPool).toEqual({ defaultAuto: true });
 		expect(cfg.wikiNotes).toEqual({ client: "/srv/wiki-client" });
-	});
-
-	test("a config with populated remote-worker keys of any shape loads, each key warned and dropped", () => {
-		const pool = { enabled: true, weight: 10, maxWorkers: 4, minFreeMemGiB: 8, minFreeDiskGiB: 20 };
-		const host = {
-			ssh: "user@box",
-			workDir: "~/work",
-			description: "Linux x64",
-			runtime: "ssh-omp",
-			ompBin: "/usr/local/bin/omp",
-			ompProfile: "worker",
-			ompArgs: ["--thinking", "high"],
-			memoryHigh: "8G",
-			memoryMax: "12G",
-			pool,
-			repos: { "/srv/app": "/home/dev/app" },
-		};
-		const repo = makeRepo(repos);
-		writeConfig({
-			dispatchHosts: {
-				one: host,
-				two: { ...host, runtime: "herdr", herdrBin: "herdr", recordsDir: "/r", branchRules: [] },
-				local: { ssh: "-oProxyCommand=x", unknown: 1 },
-			},
-			dispatchPool: { defaultAuto: true, simpleOffload: true, localLabel: "auto", probeTimeoutMs: 1 },
-			presets: { claude: { label: "Claude", defaultDispatchHost: "nowhere" } },
-			lanes: { land: { [repo]: { mode: "pr", remotes: { nowhere: "/home/dev/app" } } } },
-		});
-		const cfg = loadConfig(home.dir, { checkTokens: false });
-		for (const field of [
-			"dispatchHosts",
-			"dispatchPool",
-			"presets.claude.defaultDispatchHost",
-			`lanes.land.${repo}.remotes`,
-		])
-			expect(cfg.warnings).toContainEqual({ field, reason: "config_key_ignored" });
-		expect("dispatchHosts" in cfg).toBe(false);
-		expect("dispatchPool" in cfg).toBe(false);
-		expect(cfg.presets?.claude).toEqual({ label: "Claude" });
-		expect(cfg.lanes?.land?.[repo]).toEqual({ mode: "pr" });
 	});
 
 	test("a taskAutoLand that asked for the removed QA is off as a whole: its lanes must not merge without the QA", () => {
@@ -150,7 +108,8 @@ describe("removed config keys (routines, tern, away, lane forum, lane QA, turn n
 		const cfg = loadConfig(home.dir, { checkTokens: false });
 		expect(cfg.warnings?.map((warning) => warning.field).sort()).toEqual([
 			"channels.discord.laneForumId",
-			"dispatchPool",
+			"dispatchPool.qaFallbackLocal",
+			"dispatchPool.qaOffload",
 			"quotaGate",
 			"wikiNotes.turns",
 		]);
@@ -240,6 +199,8 @@ describe("removed TASK worker config keys", () => {
 	test.each([
 		["workerOmpArgs", { workerOmpArgs: ["--prewalk"] }],
 		["workerAgy", { workerAgy: { model: "gemini-4-hydrogen-high" } }],
+		["dispatchHosts.wsl.recordsDir", { dispatchHosts: { wsl: { ssh: "wsl", recordsDir: "/home/u/records" } } }],
+		["dispatchHosts.wsl.branchRules", { dispatchHosts: { wsl: { ssh: "wsl", branchRules: [] } } }],
 	])("%s is refused naming the key and the removal note", (field, extra) => {
 		configWith(extra);
 		expect(() => loadConfig(home.dir, { checkTokens: false })).toThrow(

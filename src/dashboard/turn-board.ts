@@ -176,7 +176,7 @@ function readInstallTurns(
 				).map((r) => r.origin_key)
 			: [],
 	);
-	// A done-claimed lane's open turn waits on the core's verdict (its checks).
+	// A done-claimed lane's open turn waits on the core's verdict (checks, or an integrity card stored without origin).
 	const lanes = rows<{ origin_key: string; status: string }>(handle, "SELECT origin_key, status FROM lanes");
 	const laneStatus = new Map(lanes.map((l) => [l.origin_key, l.status]));
 	for (const l of lanes) if (l.status === "done-claimed") waitingOnOwner.add(l.origin_key);

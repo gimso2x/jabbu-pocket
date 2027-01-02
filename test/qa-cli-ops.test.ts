@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { doctorCommand } from "../src/cli/index";
 import { initCommand } from "../src/cli/init";
 import { unitsCommand } from "../src/cli/units";
 import { defaultHomeDir, loadConfig, workspaceOverlapsHome } from "../src/config";
@@ -24,6 +25,7 @@ import { checkDiscord, runDoctor } from "../src/daemon/doctor";
 import { checkOmpVersion } from "../src/daemon/omp-boot";
 import { RestartLauncher } from "../src/daemon/restart";
 import { createLogger } from "../src/log";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { checkOmpRuntimeSync } from "../src/omp/runtime-check";
 import { APPLY_LOCK_FILE, releaseApplyLock } from "../src/ops/apply-lock";
 import { acquireApplyLock } from "../src/ops/apply-lock-wait";
@@ -68,6 +70,8 @@ function fakeOmp(dir = tempRoot, body = "exit 0"): string {
 	chmodSync(path, 0o755);
 	return path;
 }
+const isControl = (code: number) => code < 0x20 || (code >= 0x7f && code <= 0x9f);
+const hasControl = (line: string) => [...line].some((ch) => isControl(ch.charCodeAt(0)));
 function seedOldSession(dir: string, oldDate: Date): void {
 	mkdirSync(dir, { recursive: true });
 	const f = join(dir, "s.jsonl");
@@ -140,6 +144,27 @@ describe("qa-ab-cli-ops", () => {
 		expect(existsSync(home20)).toBe(false);
 	});
 
+	test("#4: doctor escapes control characters and OSC sequences from remote ssh output", async () => {
+		const botHome = newHome("jabbu-qa-ab-doc-");
+		patchConfig(join(botHome.dir, "config.json"), {
+			dispatchHosts: { box1: { ssh: "host1", runtime: "ssh-omp" }, box2: { ssh: "host2", runtime: "ssh-omp" } },
+		});
+		const run: ProcessRunner = async (argv) => {
+			if (argv.at(-1) !== "true") {
+				// the ssh-omp runtime probe: its remote stdout/stderr ends up in the doctor line
+				if (argv.includes("host1")) {
+					return { code: 0, stdout: "omp 1.0\u001b]52;c;Yg==\u0007\n", stderr: "", timedOut: false };
+				}
+				return { code: 1, stdout: "", stderr: "\u001b[2K\rfake line", timedOut: false };
+			}
+			return { code: 1, stdout: "", stderr: "ssh err\r\u001b]52;c;Yw==\u0007", timedOut: false };
+		};
+		const lines: string[] = [];
+		await doctorCommand(botHome.dir, (line) => lines.push(line), { doctor: async () => 0, run });
+		expect(lines.length).toBeGreaterThan(2);
+		for (const line of lines) expect(hasControl(line)).toBe(false);
+	});
+
 	test("#6: FIFO at apply.lock never blocks gates, acquireApplyLock, releaseApplyLock or RestartLauncher", async () => {
 		const home = join(tempRoot, "fifo-home");
 		mkdirSync(home, { recursive: true });
@@ -206,6 +231,16 @@ describe("qa-ab-cli-ops", () => {
 });
 
 describe("qa-ac-cli-ops", () => {
+	test("#1/#27: dispatchHosts는 빈 이름과 프로토타입 키를 거부하고 소비자는 own key만 읽는다", () => {
+		const home = newHome("jabbu-qa-ac-cfg-");
+		const cfgPath = join(home.dir, "config.json");
+		for (const badName of ["", "   ", "__proto__", "constructor", "prototype"]) {
+			patchConfig(cfgPath, { dispatchHosts: JSON.parse(`{"${badName}":{"ssh":"box1"}}`) });
+			expect(() => loadConfig(home.dir)).toThrow(/config_invalid/);
+		}
+		patchConfig(cfgPath, { dispatchHosts: undefined });
+	});
+
 	test("#2: sessionRetentionDays 정수 옵션에 상한(100_000)을 적용한다", () => {
 		const home = newHome("jabbu-qa-ac-int-");
 		const cfgPath = join(home.dir, "config.json");

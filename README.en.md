@@ -87,7 +87,7 @@ loginctl enable-linger "$USER"   # (optional) keeps the bot running after logout
 - If an `omp models` line says `available=0`, run `omp login` again as the bot account.
 - The time zone follows the server. To change it, put `"timezone": "Asia/Seoul"` in `config.json` and restart. For every setting, see [The configuration file](docs/install.md#5-설정-파일-jabbuconfigjson).
 
-Send the bot a DM. When it answers with 👀, you are done.
+Send the bot a DM. When 👀 and an answer come back, you are done. In its first conversation, a newly installed bot asks by button whether it may read your material; if you decline, it reads nothing ([First-run onboarding](docs/usage.md#첫-실행-온보딩)).
 
 ### Update
 
@@ -102,13 +102,13 @@ If it is already current, it ends with `이미 최신` (already latest). It stop
 ## Features
 
 - **[A separate session per thread](docs/usage.md#대화)**: its own omp session for every DM, channel and thread. Steering into a running turn, `!followup`, attachments, model switching.
-- **[Approval gate](docs/usage.md#승인) and [question cards](docs/usage.md#질문-카드)**: button cards only in front of actions that are hard to undo (deletion, force push, key changes, public posting). Timeouts and double clicks count as denial and expiry.
-- **[Delegation](docs/delegation.md#작업-위임) and [work lanes](docs/delegation.md#작업-레인)**: long jobs and multi-step implementations are handed to `작업: <title> @<path>` lanes (4 at a time by default, `lanes.maxConcurrent`), and completion is judged by acceptance criteria with commit and test evidence. `jabbu_dispatch` is for one-shot jobs.
+- **[Approval gate](docs/usage.md#승인) and [question cards](docs/usage.md#질문-카드)**: button cards only in front of actions that are hard to undo (deletion, force push, key changes, public posting). Timeouts and double clicks count as denial and expiry. Delegations that contain risky commands go through an approval card too.
+- **[Delegation](docs/delegation.md#작업-위임) and [work lanes](docs/delegation.md#작업-레인)**: long jobs and multi-step implementations are handed to `작업: <title> @<path>` lanes (4 at a time by default, `lanes.maxConcurrent`), and completion is judged by acceptance criteria with commit and test evidence. A completion that skips tests or removes guards goes through an owner approval card. `jabbu_dispatch` is for one-shot jobs and remote host workers.
 - **[Peer bots](docs/usage.md#피어-봇)**: cross-review in the same thread with a second bot on another provider's model.
-- **[Monitors](docs/monitors.md#모니터) and [self-diagnosis](docs/monitors.md#건강-게이트와-자가-보고)**: wake the agent by cron, a set time or a script condition, and judge 20 health gates (some only when configured) every 5 minutes to report problems and recoveries.
+- **[Monitors](docs/monitors.md#모니터) and [self-diagnosis](docs/monitors.md#건강-게이트와-자가-보고)**: wake the agent by cron, a set time or a script condition, and judge 21 health gates (some only when configured) every 5 minutes to report problems and recoveries.
 - **[A ledger that loses nothing](docs/operations.md#재시작과-drain)**: every receipt and delivery is written to SQLite, so messages that arrived while it was down are read again and running turns are waited for on restart. **[Backups](docs/operations.md#백업)** take a daily DB snapshot and a session and settings bundle; `jb restore` recovers.
-- **[Dashboard](docs/dashboard.md#현황판)**: a read-only one-page view and JSON API that open on loopback only (optional; all core features work with Discord and the CLI alone). **[Security](docs/operations.md#보안-메모)**: input from anyone but the owner is ignored, secrets are masked, uploads from secret paths are blocked, and `jb freeze` is the kill switch.
-- **Optional** (on only when the setting is present; see [The configuration file](docs/install.md#5-설정-파일-jabbuconfigjson)): [auto-merge](docs/delegation.md#레인-자동-머지) `taskAutoLand`, agy conversations with `agent` ([the difference](docs/usage.md#대화-에이전트-고르기)), `costCap`, `!council <question>` (`council`), `morningBrief`, `wikiNotes`.
+- **[Dashboard](docs/dashboard.md#현황판)**: a read-only one-page view and JSON API that open on loopback only (optional; all core features work with Discord and the CLI alone). **[Security](docs/operations.md#보안-메모)**: input from anyone but the owner is ignored (registered peer bots excepted), secrets are masked, `!secret` takes secrets without leaving them in chat, uploads from secret paths are blocked, and `jb freeze` is the kill switch.
+- **Optional** (on only when the setting is present; see [The configuration file](docs/install.md#5-설정-파일-jabbuconfigjson)): [auto-merge](docs/delegation.md#레인-자동-머지) `taskAutoLand`, agy conversations with `agent` ([the difference](docs/usage.md#대화-에이전트-고르기)), `costCap`, remote execution with `dispatchHosts` and `dispatchPool`, `!council <question>` (`council`), `morningBrief`, `wikiNotes`.
 
 ## How it works
 
@@ -122,7 +122,7 @@ One daemon handles receiving, delivery, approvals, monitors and restarts, while 
 
 ## Control stays with you
 
-It processes only messages sent from the owner's Discord user ID, and nothing is switched on by installation alone (service registration, auto-merge, monitors, the dashboard and off-site backups are each configured separately). Tokens and secret values are masked in logs, answers, cards and the dashboard and removed from subprocess environments. The only outgoing traffic is calls to the model provider the owner chose and, when enabled, the Discord, wiki and memory embedding servers. There is no telemetry.
+It processes only messages sent from the owner's Discord user ID (channel mentions from registered peer bots are accepted, without owner rights), and nothing is switched on by installation alone (service registration, auto-merge, monitors, the dashboard and off-site backups are each configured separately). Tokens and secret values are masked in logs, answers, cards and the dashboard and removed from subprocess environments. The only outgoing traffic is calls to the model provider the owner chose and, when enabled, the Discord, wiki and memory embedding servers. There is no telemetry.
 
 ## Commands at a glance
 
@@ -134,6 +134,7 @@ It processes only messages sent from the owner's Discord user ID, and nothing is
 | `!status` | Context, ledger and gate summary |
 | `!new` | Starts a new conversation |
 | `!queue` · `!stop` | Shows the queue; stops the running turn and queued messages (the session is kept). During a running turn in an ordinary conversation, a message that is exactly `멈춰`, `그만`, `중지`, `중단` or `stop` is handled like `!stop` |
+| `!secret <name>` | Takes a token or API key through a private Discord input window and stores it in the server's secrets folder (the value stays out of chat and logs). When a one-time code is needed, the bot posts the input card itself |
 | `!restart` | Restarts the daemon without a model turn |
 | `작업: <title> @<path>` | Opens a work lane |
 | `멈춰` · `계속` | Stops or resumes the job in a work lane thread |
@@ -145,7 +146,7 @@ The full list is in [User guide › Commands](docs/usage.md#명령).
 The [user guide](docs/guide.md) is the topic index (in Korean): [Install](docs/install.md), [Create the Discord bot](docs/discord.md), [Usage](docs/usage.md), [Delegation](docs/delegation.md), [Monitors](docs/monitors.md), [Operations](docs/operations.md), [Dashboard](docs/dashboard.md).
 Design: [design core](docs/architecture.md), [feature map](docs/feature-map.md), [measurements](docs/measurements.md) and [changelog](CHANGELOG.md). Security: [security notes](docs/operations.md#보안-메모) and [vulnerability reporting](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 
-The design and operations borrow ideas from omp-superagent (workflow and worker operations), Cataly (release installs, quota pacing, restart checks) and Gajaeway (single-gateway chat and worker coordination).
+The design and operations borrow ideas from omp-superagent (workflow and worker operations), Cataly (release installs, restart checks) and Gajaeway (single-gateway chat and worker coordination).
 
 ## License
 

@@ -20,6 +20,7 @@ import {
 import { chatText, unmention } from "./chat-text";
 import { laneChecksOf } from "./checker";
 import type { LaneCore } from "./core";
+import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
 import { neverRejects, removalRefusal } from "./land";
 import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
@@ -32,7 +33,6 @@ import type { LaneStartInput } from "./manager-reservations";
 import { pauseButton, slugify, splitModelThinking } from "./manager-text";
 import { archiveThreadOf, postInThread } from "./manager-thread-io";
 import { ownerOriginBlock } from "./owner-origin";
-import { planLocations } from "./plan-locations";
 import { defaultPrTools, resolveExternalPr } from "./pr";
 import { supersedeLaneReservations } from "./reservation-supersede";
 import { applyRiskFloor } from "./risk-floor";
@@ -85,7 +85,7 @@ export async function startLane(
 	const worker = resolveWorkerTier(floored.risk, requested, models);
 	const model = splitModelThinking(worker.model);
 	const cwd = startDir(input.cwd);
-	// Both checks run before the first await: a concurrent start of the same key sees the registration.
+	// Both checks run before the gate's await: a concurrent start of the same key sees the registration.
 	if (input.reuseOpen === true && input.parentOrigin !== undefined) {
 		const open = findReusableOpenLane(store.listLanes(), input.parentOrigin, title, titleHash, cwd);
 		if (open !== undefined) {
@@ -100,8 +100,12 @@ export async function startLane(
 	core.starts.keys.add(startKey);
 	const borrowed = claimBorrowedThread(input, core.starts.threads, core.deps.store);
 	try {
-		// A lane brief reaches an unattended worker: the owner's deny list gates it first (a reuse sends none).
-		(require("./brief-gate") as typeof import("./brief-gate")).gateLaneBrief(core.deps, { ...input, acceptance });
+		// A lane brief reaches an unattended worker: the handoff risk scan gates it first (a reuse sends none).
+		const gateSuffix = await (require("./brief-gate") as typeof import("./brief-gate")).gateLaneBrief(core.deps, {
+			...input,
+			cwd,
+			acceptance,
+		});
 		const found = await resolveLaneRepo(cwd);
 		if (!found.ok) throw new LaneInputError(found.problem);
 		const { repo, baseBranch, sub } = found.value;
@@ -268,6 +272,7 @@ export async function startLane(
 		const unchecked = expectsCheck(lane.meta.risk) && laneChecksOf(lane.meta.acceptance ?? []).length === 0;
 		const notes = [
 			floored.note,
+			gateSuffix === "" ? undefined : gateSuffix.trim(),
 			worker.note,
 			capacity.warning,
 			briefCut ? cutNote : undefined,

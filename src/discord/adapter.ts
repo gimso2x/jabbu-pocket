@@ -86,6 +86,13 @@ import { mergeBackfillPeerParts, notePeerSeen, PEER_PART_WAIT_MS, PeerParts, pee
 import { peerThreadPromoter } from "./peer-thread";
 import { ReactionPacer } from "./reaction-pacer";
 import {
+	handleSecretModalInteraction,
+	isSecretModalCustomId,
+	SecretModalBroker,
+	type SecretModalHandle,
+	type SecretModalOptions,
+} from "./secret-modal";
+import {
 	APPLICATION_COMMAND,
 	handleSlashInteraction,
 	presetChoices,
@@ -113,6 +120,7 @@ const DM_CHANNEL = 1;
 /** Interaction type of a message component (button click). */
 const MESSAGE_COMPONENT = 3;
 /** Interaction type of a modal submit. */
+const MODAL_SUBMIT = 5;
 /** Interaction callback types: a message (with flags), and the deferred update that only acknowledges a click. */
 const CHANNEL_MESSAGE = 4;
 const DEFERRED_UPDATE_MESSAGE = 6;
@@ -170,6 +178,7 @@ export class DiscordAdapter implements ChannelAdapter {
 	readonly #live = new WeakSet<object>();
 	/** Recovered server roots that opened their thread until their scan notice picks one; `#seenInteractions` deduplicates replayed interactions. */
 	readonly #seenInteractions = new Set<string>();
+	readonly #secretModals = new SecretModalBroker();
 	/** Slash commands (`/preset` …): the same owner/server gates and the `!name` pipeline (`slash-commands.ts`). */
 	readonly #slash: SlashCommandDeps;
 	#applicationId: string | undefined;
@@ -200,6 +209,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#transport = options.channel.transport;
 		this.#core = options.core;
 		this.#port.useKnownThread((threadRef) => isKnownThread(this.#core, threadRef, options));
+		this.#port.useSecretModal((options) => this.requestSecretModal(options));
 		this.#port.useThreadArchiveSource({
 			botUserId: () => this.#botUserId,
 			guildIds: () => this.#guildIds,
@@ -432,6 +442,7 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#peerWake.stopAll();
 		for (const typing of this.#typing.values()) this.#haltTyping(typing);
 		this.#typing.clear();
+		this.#secretModals.dispose();
 		await this.#transport.stop();
 	}
 	connectionState = (): { state: "up" | "down"; since: number } | undefined => this.#transport.connectionState?.();
@@ -560,10 +571,14 @@ export class DiscordAdapter implements ChannelAdapter {
 
 	// ---- button clicks ----
 
-	/** Component (type 3) click: ACK within 3s, dispatch `core.onAction`. */
+	/** Registers a one-shot owner-only secret/OTP modal request; put its customId on a button in a message. */
+	requestSecretModal(options: SecretModalOptions): SecretModalHandle {
+		return this.#secretModals.register(options);
+	}
+	/** Component (type 3) or modal submit (type 5): ACK within 3s, dispatch `core.onAction` or the secret modal. */
 	async handleInteraction(interaction: DiscordInteraction): Promise<void> {
 		if (interaction.type === APPLICATION_COMMAND) return handleSlashInteraction(this.#slash, interaction);
-		if (interaction.type !== MESSAGE_COMPONENT) return;
+		if (interaction.type !== MESSAGE_COMPONENT && interaction.type !== MODAL_SUBMIT) return;
 		if (this.#seenInteractions.has(interaction.id)) {
 			this.#log.info("interaction_duplicate", { id: interaction.id });
 			return;
@@ -571,6 +586,22 @@ export class DiscordAdapter implements ChannelAdapter {
 		this.#seenInteractions.add(interaction.id);
 		if (this.#seenInteractions.size > SEEN_INTERACTIONS_MAX)
 			this.#seenInteractions.delete(this.#seenInteractions.values().next().value as string);
+		if (isSecretModalCustomId(interaction.data?.custom_id)) {
+			const status = await handleSecretModalInteraction(
+				{
+					broker: this.#secretModals,
+					transport: this.#transport,
+					clock: this.#clock,
+					log: this.#log,
+					ownerUserId: this.#owner,
+					guildIds: () => this.#guildIds,
+				},
+				interaction,
+			);
+			if (status === "failed-definitive") this.#seenInteractions.delete(interaction.id);
+			return;
+		}
+		if (interaction.type !== MESSAGE_COMPONENT) return;
 		const userId = (interaction.member?.user ?? interaction.user)?.id ?? "";
 		const actionContext = {
 			customId: interaction.data?.custom_id,

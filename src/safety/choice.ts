@@ -3,7 +3,7 @@ import { shownAnswer, withFiles } from "../core/normalize";
 import type { OmpDialogRequest, OmpDialogResponse } from "../omp/driver";
 import type { ApprovalBroker, ApprovalOrigin } from "./approval";
 import { askQuestionnaire } from "./choice-ask";
-import { MAX_CHOICE_BUTTONS, NUMBERS_ONLY, numbered, OPTION_ONLY_HINT, optionOf } from "./choice-common";
+import { deadlineOf, MAX_CHOICE_BUTTONS, NUMBERS_ONLY, numbered, OPTION_ONLY_HINT, optionOf } from "./choice-common";
 import { CANCELLED_LINE, type Dialog, type Questionnaire, questionnaire, runDialog } from "./dialog";
 import { formQuestionnaire } from "./form-choice";
 
@@ -112,23 +112,39 @@ function textDialog(request: Request<"input" | "editor">): Dialog {
 	};
 }
 
-/** A secret is never taken from chat: its dialog is cancelled at once, and a card says so. */
+/** A secret goes through a modal, never chat; without one it is cancelled at once, and a card says so. */
 async function answerSecret(
 	broker: ApprovalBroker,
 	origin: ApprovalOrigin,
 	request: Request<"input">,
 	signal: AbortSignal,
 ): Promise<OmpDialogResponse> {
-	const text = `🔒 ${request.title}\n비밀값은 채팅에 쓰지 마세요 — 이 입력은 취소합니다`;
-	const card = await broker.choose(origin, { text, buttons: [], fallback: "취소" }, { signal });
-	await card.close(CANCELLED_LINE);
+	const { title, placeholder } = request;
+	const ttlMs = deadlineOf(request);
+	const typed = await broker.requestSecret(
+		origin,
+		{
+			title,
+			label: title,
+			...(placeholder === undefined || placeholder === "" ? {} : { placeholder }),
+			...(ttlMs === undefined ? {} : { ttlMs: Math.max(ttlMs, 1) }),
+		},
+		{ signal },
+	);
+	if (typed?.ok === true) return { value: typed.value };
+	if (typed?.reason === "expired") return { cancelled: true, timedOut: true };
+	if (typed === undefined) {
+		const text = `🔒 ${title}\n비밀값은 채팅에 쓰지 마세요 — 이 입력은 취소합니다`;
+		const card = await broker.choose(origin, { text, buttons: [], fallback: "취소" }, { signal });
+		await card.close(CANCELLED_LINE);
+	}
 	return { cancelled: true };
 }
 
 /**
  * Puts one omp dialog to the owner as a choice card in `origin`'s conversation and returns the omp response: buttons
  * for select/confirm (numbered past `MAX_CHOICE_BUTTONS`), a reply for input/editor, one block per ask question,
- * one per field of a form; a secret is cancelled at once.
+ * one per field of a form; a secret goes through a modal (cancelled at once when the channel has none).
  */
 export function answerDialog(
 	broker: ApprovalBroker,

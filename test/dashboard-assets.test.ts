@@ -198,14 +198,19 @@ describe("dashboard-assets", () => {
 			]);
 		});
 
-		test("unread and absent sections still draw, without the error text", async () => {
+		test("unread and absent sections and a switched-off server still draw, without the error text", async () => {
 			const off = { ok: false, error: "raw-read-error" };
 			const broken = offSnapshot({}, off as { ok: false; error: string });
-			for (const extra of [{}, { usageLimits: off, costLedger: off, peerHealth: off }]) {
+			for (const extra of [
+				{},
+				{ usageLimits: off, dispatchPool: off, costLedger: off, peerHealth: off },
+				{ dispatchPool: { ok: true, nodes: [{ host: "spare", reachable: false }] } },
+			]) {
 				const page = await drawPage({ ...broken, ...extra });
 				const shown = page.all.map(page.text).join("\n");
 				expect(shown).toContain("읽지 못한 항목: 대화, 승인, 경보, 예약, 작업");
 				expect(shown).not.toContain("raw-read-error");
+				if (extra.dispatchPool?.ok) expect(shown).toContain("꺼져 있음");
 			}
 		});
 	});

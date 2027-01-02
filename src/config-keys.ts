@@ -40,9 +40,9 @@ import { hostTimezone, isTimezone } from "./time";
 
 /** Note on the removed herdr agent board (`herdrBoard`, `dashboard.herdrWebUrl`). */
 const HERDR_BOARD_REMOVED = "제거된 herdr 에이전트 보드 설정: 키를 지운다";
-/** Note on the removed herdr worker runtime (root `herdr`). */
-const HERDR_RUNTIME_REMOVED = "제거된 herdr 워커 런타임 설정: 키를 지운다";
-/** Note on the removed TASK worker settings (root `workerOmpArgs`, `workerAgy`). */
+/** Note on the removed herdr worker runtime (root `herdr`, `dispatchHosts.<h>.herdrBin`, `dispatchHosts.<h>.runtime: "herdr"`). */
+const HERDR_RUNTIME_REMOVED = '제거된 herdr 워커 런타임 설정: 키를 지운다 (원격 호스트는 runtime "ssh-omp")';
+/** Note on the removed TASK worker settings (root `workerOmpArgs`, `workerAgy`, `dispatchHosts.<h>.recordsDir`, `dispatchHosts.<h>.branchRules`). */
 const TASK_CONFIG_REMOVED = "제거된 TASK 워커 설정: 키를 지운다 (긴 구현은 작업 레인)";
 const SLACK_REMOVED = "Slack 채널은 제거됨: discord만";
 
@@ -75,6 +75,7 @@ const argv = list(match(/^\P{Cc}+$/u), { min: 1 });
 const isRecordsPath = (path: string): boolean => SHELL_SAFE_PATH.test(path) && !path.includes("..");
 const recordsPath = match(isRecordsPath);
 export const trimTrailing = (path: string): string => path.replace(/(?<=.)\/+$/, "");
+export const MEMORY_LIMIT = /^[1-9]\d*[KMG]$/;
 
 /**
  * A path of this user: absolute, `~` or `~/…`. `~other/x` must not be re-read as a directory under this home, and a
@@ -194,7 +195,68 @@ const channels = check(
 );
 export type ChannelsConfig = Value<typeof channels>;
 
-// Lanes
+// Remote hosts and lanes
+
+const RESERVED_HOST_NAMES = ["__proto__", "constructor", "prototype", "local", "auto"];
+const sshOmp = oneOf(["ssh-omp"]);
+const memory = match(MEMORY_LIMIT);
+const hostPath = match(/^[^\p{Cc}]+$/u);
+const HOST_DESCRIPTION_MAX = 200;
+/** One-line host purpose/hardware note exposed to the model: non-blank, no control chars, trimmed, 200 code points max. */
+const hostDescription = to(
+	text((value) => [...value.trim()].length <= HOST_DESCRIPTION_MAX),
+	(value) => value.trim(),
+);
+
+/** One `dispatchHosts` entry: ssh target, remote work directory, runtime, remote binaries, pool and repo mappings. */
+const dispatchHost = obj(
+	{
+		ssh: need(sshTarget),
+		workDir: hostPath,
+		description: hostDescription,
+		runtime: (value, field, ctx) => (value === "herdr" ? removed(HERDR_RUNTIME_REMOVED) : sshOmp)(value, field, ctx),
+		ompBin: hostPath,
+		ompProfile,
+		/** Extra arguments for that host's worker omp, resolved by that host's omp settings. */
+		ompArgs: list(match((arg) => arg.trim() !== "" && !arg.includes("\0"))),
+		memoryHigh: memory,
+		memoryMax: memory,
+		/** Pool scheduling metadata (`M2` host picker + `config` validation). */
+		pool: obj({
+			enabled: need(bool),
+			weight: int(-100, 100),
+			maxWorkers: int(1, 32),
+			minFreeMemGiB: int(1, 256),
+			minFreeDiskGiB: int(1, 1024),
+			memoryHigh: memory,
+			memoryMax: memory,
+		}),
+		/** Local repository path → its path on this host. Checked at load and kept; nothing reads it now. */
+		repos: mapOf(to(recordsPath, trimTrailing), (repo) => (isRecordsPath(repo) ? trimTrailing(repo) : undefined)),
+		recordsDir: removed(TASK_CONFIG_REMOVED),
+		branchRules: removed(TASK_CONFIG_REMOVED),
+		herdrBin: removed(HERDR_RUNTIME_REMOVED),
+	},
+	{ blame: "ssh", unknown: "last" },
+);
+export type DispatchHostConfig = Value<typeof dispatchHost>;
+
+const dispatchPool = obj({
+	defaultAuto: bool,
+	probeTimeoutMs: int(500, 30_000),
+	probeTtlMs: int(0, 300_000),
+	healthTtlMs: int(60_000, 86_400_000),
+	localPenalty: int(-200, 500),
+	/**
+	 * Display name of the local node on the dashboard (`"local"` when unset, e.g. `"oci"`): control characters would break
+	 * markup and "local"/"auto" would collide with reserved `dispatchHosts` keys.
+	 */
+	localLabel: text((label) => !RESERVED_HOST_NAMES.includes(label)),
+	simpleOffload: bool,
+	qaOffload: ignored(),
+	qaFallbackLocal: ignored(),
+});
+export type DispatchPoolConfig = Value<typeof dispatchPool>;
 
 /** Default CI wait bounds of a landed PR; `lanes.pr-land` falls back to these when the config leaves them unset. */
 export const CI_GRACE_MS = 300_000;
@@ -217,7 +279,8 @@ const laneLand = check(
 		requiredChecks: list(notBlank),
 		/** `false`: the PR is left open after CI (the owner merges it); omitted means the core squash-merges it. */
 		autoMerge: bool,
-		remotes: ignored(),
+		/** Where this repository lives on a `dispatchHosts` host (host name → absolute path). Checked at load and kept; nothing reads it now. */
+		remotes: mapOf(to(recordsPath, trimTrailing), (host) => host),
 	}),
 	(land) => {
 		if (land.autoMerge !== undefined && land.mode !== "pr") return "autoMerge";
@@ -354,7 +417,7 @@ const preset = obj({
 	ompProfile,
 	ompConfigOverlay: overlay,
 	laneModels,
-	defaultDispatchHost: ignored(),
+	defaultDispatchHost: text(),
 });
 export type PresetConfig = Value<typeof preset>;
 const isPresetName = (name: string): boolean =>
@@ -435,6 +498,17 @@ const dashboard = check(
 
 /** Read by the running daemon on every use (after reload: the next inbound, card, answer, omp child or sweep). */
 export const LIVE = {
+	/** 3-node auto-dispatch pool policy. */
+	dispatchPool,
+	/** Remote dispatch targets for `jabbu_dispatch host=…`: the worker omp runs on that host over ssh (`runtime: "ssh-omp"`, the default). */
+	dispatchHosts: to(
+		mapOf(dispatchHost, (name) => (name.trim() === "" || RESERVED_HOST_NAMES.includes(name) ? undefined : name)),
+		(hosts, field, ctx) => {
+			if (Object.keys(hosts).some((name) => /[\p{Cc}\p{Cf}]/u.test(name)))
+				ctx.warnings.push({ field, reason: "unsafe_name" });
+			return hosts;
+		},
+	),
 	/** Records checkout (absolute): records go to its `docs/…` tree. */
 	recordsRepo: recordsPath,
 	/** First daily lane number: bots working the same repo split the day (default 1). */
@@ -636,8 +710,6 @@ export const REMOVED = {
 	routines: ignored(),
 	tern: ignored(),
 	quotaGate: ignored(),
-	dispatchHosts: ignored(),
-	dispatchPool: ignored(),
 } satisfies Spec;
 
 export interface JabbuConfig extends Loaded<typeof LIVE>, Loaded<typeof RESTART>, Loaded<typeof CLI> {
@@ -657,8 +729,9 @@ const configFile = obj({ ...REMOVED, ...RESTART, ...CLI, ...LIVE }, { unknown: "
 /** The whole file: every key by its rule, then the checks between keys. */
 export function settingsOf(value: unknown, ctx: ConfigContext): Value<typeof configFile> {
 	const config = configFile(value, "", ctx);
-	const { agent, thinking } = config;
+	const { agent, thinking, dispatchHosts: hosts } = config;
 	const warn = (field: string, reason: ConfigWarning["reason"]) => void ctx.warnings.push({ field, reason });
+	const hasHost = (host: string): boolean => hosts !== undefined && Object.hasOwn(hosts, host);
 
 	// The agy pool is only built when `agent` is "agy"; with "omp" it would be silently dead.
 	if (agent !== "agy" && config.agyAccounts !== undefined) invalid(ctx.path, "agent");
@@ -675,5 +748,16 @@ export function settingsOf(value: unknown, ctx: ConfigContext): Value<typeof con
 	// 문법은 맞지만 오지 않는 날짜(`0 0 30 2 *`): 봇은 떠야 하므로 경고만 남긴다.
 	if (config.morningBrief && nextFire(parseCron(config.morningBrief.cron), config.timezone, Date.now()) === undefined)
 		warn("morningBrief.cron", "never_fires");
+	for (const [name, { defaultDispatchHost: host }] of Object.entries(config.presets ?? {}))
+		if (host !== undefined && hosts !== undefined && !hasHost(host))
+			invalid(ctx.path, `presets.${name}.defaultDispatchHost`);
+	// Every host of a `remotes` must be configured, and one (host, path) may belong to one repository only.
+	const claimed = new Set<string>();
+	for (const [repo, { remotes = {} }] of Object.entries(config.lanes?.land ?? {}))
+		for (const [host, path] of Object.entries(remotes)) {
+			const remote = JSON.stringify([host, path]);
+			if (!hasHost(host) || claimed.has(remote)) invalid(ctx.path, `lanes.land.${repo}.remotes.${host}`);
+			claimed.add(remote);
+		}
 	return config;
 }

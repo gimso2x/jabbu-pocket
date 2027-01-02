@@ -8,12 +8,14 @@ import { changedFilesSince, existingSessionFile, fileSize, headOf, sessionDelta 
 import { laneSessionActionId } from "./card";
 import type { LaneCore } from "./core";
 import { laneCost } from "./cost";
+import { unansweredRemedies } from "./integrity-approval";
 import type { LaneAttachOutcome } from "./manager-session";
 import { detachSummary } from "./manager-text";
 import { postInThread, postInThreadWith } from "./manager-thread-io";
 import type { LaneRequestOutcome } from "./manager-types";
 import { nextGuardOnResume } from "./proof-card-guard";
 import { answersLane, isCoreSteerId, landRequested, OWNER_PAUSE_HELD, resumesAfterTerminal } from "./status";
+import { buildNotDonePrompt } from "./trigger";
 import { defaultGit } from "./verify";
 
 /** Stops the turn of a held lane again (its driver went on by itself): the core's own retry, so who holds it stays as it is. */
@@ -34,7 +36,8 @@ export async function stopHeldTurn(core: LaneCore, name: string): Promise<void> 
 export async function pauseLane(
 	core: LaneCore,
 	name: string,
-	by: "owner-message" | "button",
+	by: "owner-message" | "button" | "integrity-unanswered",
+	detail: string = by,
 ): Promise<LaneRequestOutcome> {
 	const { store, clock, log } = core.deps;
 	const lane = store.getLane(name);
@@ -50,14 +53,14 @@ export async function pauseLane(
 		const paused = store.transitionLane(
 			name,
 			"paused",
-			{ event: "paused", detail: by },
+			{ event: by === "integrity-unanswered" ? "integrity_unanswered" : "paused", detail },
 			{ pausedFrom: lane.status, pausedAt: clock.now(), pausedBy: by },
 		);
 		log.info("lane_paused", { lane: name, from: lane.status, by });
 		await core.sync(paused, "transition");
-	} else if (lane.meta.pausedBy === "attach") {
+	} else if (by !== "integrity-unanswered" && lane.meta.pausedBy === "attach") {
 		// Held only for the terminal so far: the hold is now the owner's and outlives the hand-back (`detach`).
-		store.patchLane(name, { event: "paused", detail: by }, { pausedBy: by });
+		store.patchLane(name, { event: "paused", detail }, { pausedBy: by });
 		log.info("lane_paused", { lane: name, from: lane.status, by });
 	}
 	// The lane's running `[check: …]` stops with it; the registry is `paused` already, so no late result is recorded.
@@ -135,7 +138,7 @@ async function holdLanding(core: LaneCore, lane: LaneRow): Promise<LaneRequestOu
 	};
 }
 
-/** The owner gives the lane back (`계속`/▶), the only way out of `paused`: back to where it was, the answer from the re-read registry. */
+/** The owner gives the lane back (`계속`/▶), the only way out of `paused`: back to where it was (an unanswered integrity hold goes to `working` with the fix list), the answer from the re-read registry. */
 export async function resumeLane(
 	core: LaneCore,
 	name: string,
@@ -156,8 +159,10 @@ export async function resumeLane(
 	const answered = store
 		.listInbound({ originKey: lane.originKey, state: "pending" })
 		.some((row) => !isCoreSteerId(row.platformMessageId) && answersLane(row.textRef));
+	const unanswered = lane.meta.pausedBy === "integrity-unanswered";
 	const from = lane.meta.pausedFrom;
-	const back: LaneStatus = (from === "done-claimed" || from === "not-done") && !answered ? from : "working";
+	const back: LaneStatus =
+		(from === "done-claimed" || from === "not-done") && !answered && !unanswered ? from : "working";
 	const patch: Partial<LaneMeta> = {
 		pausedFrom: undefined,
 		pausedAt: undefined,
@@ -174,6 +179,8 @@ export async function resumeLane(
 		patch.lastClaimedAt = claimedAt;
 	} else if (lane.meta.pausedFrom === "done-claimed") {
 		patch.claim = undefined;
+		// As for `onOwnerMessage`: the owner's reply to a claim asks anew.
+		if (answered) patch.integrityApproval = undefined;
 	}
 	const resumed = store.transitionLane(name, back, { event: "resumed", detail: by }, patch);
 	log.info("lane_resumed", { lane: name, to: back, by });
@@ -183,15 +190,21 @@ export async function resumeLane(
 	// in the session), nor does a pending claim (a nudge would start a turn the verdict does not need).
 	const frozen = core.deps.frozen?.() !== undefined;
 	let steerSent = true;
-	if (frozen) log.warn("lane_send_held_frozen", { lane: name });
+	if (frozen && !unanswered) log.warn("lane_send_held_frozen", { lane: name });
 	else if (by !== "attach" && back !== "done-claimed")
-		steerSent = await core.send(name, "resume", "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.");
+		steerSent = await core.send(
+			name,
+			unanswered ? "not-done" : "resume",
+			unanswered
+				? buildNotDonePrompt(unansweredRemedies(lane))
+				: "[jabbu] 오너가 재개했습니다. 멈추기 전 작업을 이어 하세요.",
+		);
 	if (!steerSent) log.warn("lane_resume_send_failed", { lane: name });
 	if (store.getLane(name)?.status === "paused")
 		return { handled: true, text: "⚠️ 재개하지 못했습니다: 레인이 여전히 paused입니다." };
 	return {
 		handled: true,
-		text: `▶ 재개했습니다${frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : steerSent ? "" : " — ⚠️ 재개 안내는 보내지 못했습니다. 이 스레드에 직접 지시하세요"}`,
+		text: `▶ 재개했습니다${frozen && unanswered ? " — 동결 중이라 고칠 점은 동결이 풀리면 워커에게 갑니다" : frozen ? " — 동결 중이라 재개 안내는 보내지 않았습니다. 동결이 풀린 뒤 이 스레드에 지시를 쓰세요" : steerSent ? "" : " — ⚠️ 재개 안내는 보내지 못했습니다. 이 스레드에 직접 지시하세요"}`,
 	};
 }
 

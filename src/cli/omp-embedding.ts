@@ -8,8 +8,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { errorCode } from "../attempt";
 import type { JabbuConfig } from "../config";
+import { errorCode } from "../daemon/daemon-secret";
 import { buildChildEnv, buildScrubbedChildEnv, withOmpProfile } from "../omp/env";
 import { expandMnemopiHome } from "../omp/mnemopi-embeddings";
 import type { ProcessRunner } from "../omp/process-runner-types";
@@ -375,7 +375,7 @@ async function setup(deps: EmbeddingDeps, omp: OmpTarget, values: EmbeddingOptio
 		try {
 			key = keyFile === undefined ? undefined : readFileSync(keyFile, "utf8").trim();
 		} catch (error) {
-			return fail(deps.out, `key file ${keyFile} unreadable (${errorCode(error) ?? "EUNKNOWN"})`);
+			return fail(deps.out, `key file ${keyFile} unreadable (${errorCode(error)})`);
 		}
 		if (key === "") return fail(deps.out, `key file ${keyFile} is empty`);
 		endpoint = { url: values.url ?? "", model: values.model ?? LOCAL_MODEL.id, ...(key === undefined ? {} : { key }) };

@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { doctorCommand } from "../src/cli/index";
 import { openBotStore } from "../src/core/origin";
 import { startIpcServer } from "../src/daemon/ipc";
 import { packageVersion } from "../src/daemon/package-version";
+import type { ProcessRunner } from "../src/omp/process-runner-types";
 import { makeHome, type TestHome } from "./helpers/bot-home";
 import { runCliCapture, runMain } from "./helpers/daemon-process";
 import { emptyStatus } from "./helpers/status-report";
@@ -56,7 +58,7 @@ describe("cli-help", () => {
 	});
 	afterEach(() => home.remove());
 
-	/** Commands that did not answer `<cmd> --help` before; `init`, `apply`, `check-backup-migrates`, `lanes` already did. */
+	/** Commands that did not answer `<cmd> --help` before; `init`, `apply`, `onboarding`, `check-backup-migrates`, `lanes` already did. */
 	const COMMANDS = [
 		"status",
 		"doctor",
@@ -495,6 +497,28 @@ describe("cli-low", () => {
 			const dbOnly = await runMain(home.dir, ["status", "--json"]);
 			expect(dbOnly.code, dbOnly.stderr).toBe(0);
 			expect(JSON.parse(dbOnly.stdout).ompVersion).toBe("unknown");
+		});
+	});
+
+	describe("jabbu-pocket doctor dispatch host names", () => {
+		test("a control character in a dispatchHosts name cannot forge a doctor line", async () => {
+			const path = join(home.dir, "config.json");
+			const config = JSON.parse(readFileSync(path, "utf8"));
+			writeFileSync(
+				path,
+				JSON.stringify({ ...config, dispatchHosts: { "evil\nok forged": { ssh: "wsl", runtime: "ssh-omp" } } }),
+				{ mode: 0o600 },
+			);
+			const run: ProcessRunner = async () => ({ code: 0, stdout: "omp: current (v10)\n", stderr: "", timedOut: false });
+			const lines: string[] = [];
+			await doctorCommand(home.dir, (line) => lines.push(line), { doctor: async () => 0, run });
+			const hostLines = lines.filter((line) => line.includes("evil"));
+			expect(hostLines).toEqual([
+				"ok dispatch host evil\\u000aok forged: ssh wsl",
+				"ok ssh-omp runtime on evil\\u000aok forged: omp: current (v10)",
+			]);
+			for (const line of lines) expect(line).not.toContain("\n");
+			expect(existsSync(path)).toBe(true);
 		});
 	});
 

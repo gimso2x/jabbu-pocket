@@ -242,6 +242,7 @@ describe("jabbu_dispatch under freeze", () => {
 			ompExecutable: "omp",
 			homeDir: dir,
 			workspaceDir: dir,
+			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh" } }),
 			frozen,
 			run: async (cmd) => {
 				calls.push(cmd);

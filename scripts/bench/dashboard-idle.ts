@@ -92,6 +92,7 @@ function seedHome(repo: string, port: number): { home: string; bin: string; remo
 			ompExecutable: omp,
 			workspaceDir: "workspace",
 			timezone: "Asia/Seoul",
+			dispatchHosts: { remote: { ssh: "bench-remote", workDir: "/tmp", runtime: "ssh-omp" } },
 			dashboard: {
 				port,
 				opsStatus: { command: [opsStatus] },

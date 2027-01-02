@@ -17,6 +17,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { unitsCommand } from "../src/cli/units";
+import { remoteSshArgv } from "../src/core/remote-shell";
 import { dispatchEnv, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
 import { createLaneHostOps } from "../src/lanes/host";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
@@ -115,9 +116,9 @@ describe("test-infra", () => {
 		test("the ssh delegation hands the remote command a hostile word as one argument", () => {
 			const dir = scratch();
 			const bin = recordingChild(dir);
-			const words = [bin, "-p", "worker", HOSTILE_PATH].map(remoteShellQuote);
+			const argv = remoteSshArgv("some-host", bin, ["-p", "worker", HOSTILE_PATH]);
 			// `ssh` joins its trailing words into one remote shell line: run exactly that line here, with this shell.
-			execFileSync("sh", ["-c", words.join(" ")], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+			execFileSync("sh", ["-c", argv.slice(7).join(" ")], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
 			const [run] = readRecording(dir);
 			expect(run?.argv).toEqual([bin, "-p", "worker", HOSTILE_PATH]);
 			expect(shellSideEffects(dir)).toEqual([]);

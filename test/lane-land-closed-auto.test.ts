@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DiscordCallError } from "../src/channel/discord-errors";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import { createLaneHostOps } from "../src/lanes/host";
+import type { IntegrityRefusal } from "../src/lanes/integrity";
 import { type LandLane, type LandRequest, laneLandBlockers, REVIEW_BLOCK, REVIEW_MISSING } from "../src/lanes/land";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
 import { resetRunMeta } from "../src/lanes/proof-card-guard";
@@ -200,6 +201,21 @@ describe("lane-land", () => {
 			const { repo, counted, h } = autoLandHarness();
 			const { lane } = await closeLane(h, repo, { acceptance: [NO_CHECK] });
 			expectAsked(h, lane, counted.calls, "재실행 검사 없음");
+		});
+
+		test("closed through an owner-approved integrity refusal: asked", async () => {
+			const refusal: IntegrityRefusal = {
+				category: "unfinished_work_marker",
+				excerpt: "a.txt: 나중에",
+				remedy: "끝내세요",
+			};
+			const { repo, counted, h } = autoLandHarness({
+				integrity: () => [refusal],
+				requestApproval: async () => "approved" as const,
+			});
+			const { lane } = await closeLane(h, repo);
+			expect(requireLane(h, lane.name).meta.land?.autoLandHeld).toBe("무결성 승인");
+			expectAsked(h, lane, counted.calls, "무결성 승인");
 		});
 
 		test("frozen: asked, and the owner's request still lands while frozen (AC-6)", async () => {

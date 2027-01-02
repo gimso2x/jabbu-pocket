@@ -6,7 +6,7 @@ import type { ApprovalOrigin, ChoiceEvent, ChoiceSource } from "./choice-types";
 type NoAnswer = "timeout" | "cancelled";
 
 /** What a card asks for, in the order a cut or the end of a turn goes through them. */
-export const KINDS = ["approval", "choice"] as const;
+export const KINDS = ["approval", "choice", "secret"] as const;
 
 interface AskInfo {
 	kind: (typeof KINDS)[number];
@@ -14,6 +14,8 @@ interface AskInfo {
 	origin: ApprovalOrigin | undefined;
 	/** The request text as the card shows it. */
 	summary: string;
+	/** False: not counted among the open dialogs of its conversation. */
+	tracked?: boolean;
 }
 
 /** One card waiting for the owner, whatever it asks: it settles once, with the owner's answer or with none. */
@@ -23,7 +25,9 @@ export class OpenAsk<R> {
 	/** `<channel>:<ts>` of the card, and the same as log fields. */
 	readonly id: string;
 	readonly at: { channel: string; ts: string };
-	/** False when there is no ledger row (its write failed), so there is no durable row to arbitrate against. */
+	/** Where the broker keeps it: a secret has a key of its own, since no reply or card click answers it. */
+	readonly key: string;
+	/** False when there is no ledger row (its write failed, or a secret), so there is no durable row to arbitrate against. */
 	recorded = false;
 	open = true;
 	/** What it settled with. */
@@ -48,6 +52,7 @@ export class OpenAsk<R> {
 		this.cards = [card];
 		this.at = { channel: card.conversationId, ts: card.messageId };
 		this.id = `${this.at.channel}:${this.at.ts}`;
+		this.key = info.kind === "secret" ? `secret:${this.id}` : this.id;
 	}
 
 	/** Returns false when it was already settled (click, reply, timeout or abort). */

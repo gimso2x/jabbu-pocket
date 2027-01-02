@@ -205,6 +205,7 @@ function presetDetail(preset: PresetConfig): string {
 		...(preset.thinking === undefined ? [] : [`thinking ${preset.thinking}`]),
 		...(preset.ompProfile === undefined ? [] : [`profile ${preset.ompProfile}`]),
 		...(preset.laneModels === undefined ? [] : ["레인 모델"]),
+		...(preset.defaultDispatchHost === undefined ? [] : [`기본 호스트 ${preset.defaultDispatchHost}`]),
 	].join(" · ");
 }
 

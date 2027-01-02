@@ -1,1 +1,0 @@
-- 원격 위임 제거: `jabbu_dispatch`의 원격 호스트·worker 실행과 자동 호스트 선택을 없애고 로컬 단발(`task`)만 남겼습니다. 옛 `dispatchHosts`·`dispatchPool`·`presets.*.defaultDispatchHost`·`lanes.land.*.remotes` 키는 남아 있어도 경고만 남기고 무시합니다.
