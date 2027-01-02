@@ -280,6 +280,7 @@ describe("gitRunner ends a call at its limits", () => {
 	 */
 	const within = async (promise: Promise<unknown>, ms: number): Promise<string> => {
 		const deadline = Promise.withResolvers<string>();
+		// sleep-ok: the race only bounds a hang; the awaited call settles first when the limit works.
 		const timer = setTimeout(() => deadline.resolve("hung"), ms);
 		try {
 			return await Promise.race([
