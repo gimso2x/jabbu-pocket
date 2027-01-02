@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscordChannelConfig } from "../src/config";
@@ -10,6 +10,7 @@ import {
 	lanePublishActionId,
 	parseLaneActionId,
 } from "../src/lanes/card";
+import { LaneCore } from "../src/lanes/core";
 import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import {
 	createLaneLander,
@@ -463,6 +464,42 @@ describe("lane-external-pr", () => {
 			expect(lane?.meta.renderedRoot).toBe("📤 ext");
 			expect(lane?.meta.renderedStatus).toBe("📤 ext · PR 게시됨");
 		});
+
+		for (const draw of ["redrawCard", "sync"] as const) {
+			test(`a ${draw} that throws does not stop the publish: the approval goes out and the next request is taken`, async () => {
+				const s = await closedExternal("denied");
+				const broken = spyOn(LaneCore.prototype, draw).mockRejectedValueOnce(new Error("draw blew up"));
+				try {
+					expect(await s.h.manager.requestPublish(s.lane.name)).toMatchObject({ handled: true });
+					await s.h.settle();
+				} finally {
+					broken.mockRestore();
+				}
+				expect(s.asked).toHaveLength(1);
+				expect(prOf(s)).toMatchObject({ state: "held", reason: "승인 거부" });
+				expect(s.h.logs.some((line) => line.includes("lane_pr_draw_failed"))).toBe(true);
+				await publish(s);
+				expect(s.asked).toHaveLength(2);
+			});
+		}
+
+		for (const step of ["patchPr", "spawn"] as const) {
+			test(`a ${step} that throws frees the lane: the publish can be asked for again`, async () => {
+				const s = await closedExternal();
+				const broken = spyOn(LaneCore.prototype, step).mockImplementationOnce(() => {
+					throw new Error("blew up");
+				});
+				try {
+					await expect(s.h.manager.requestPublish(s.lane.name)).rejects.toThrow("blew up");
+				} finally {
+					broken.mockRestore();
+				}
+				expect(prOf(s)?.state).not.toBe("asking");
+				await publish(s);
+				expect(s.asked).toHaveLength(1);
+				expect(prOf(s)).toMatchObject({ state: "published" });
+			});
+		}
 
 		for (const [answer, reason] of [
 			["denied", "승인 거부"],

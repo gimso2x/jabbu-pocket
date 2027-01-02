@@ -102,7 +102,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | 디렉터리 | 맡는 일 |
 | --- | --- |
 | `src/main.ts`, `src/cli/` | 명령줄 진입점. 명령은 `index.ts`의 `COMMANDS` 표에 있고 모듈은 실행할 때 읽는다(§8 콜드 스타트). 실패 글과 종료 코드로 끝맺는 일은 `command.ts`, 데몬에 묻고 기다리는 일은 `ask-daemon.ts`가 맡는다. 사용법 줄은 잎 모듈 `usage.ts`에만 있어 도움말이 명령 모듈을 읽지 않는다 (파일: `src/cli/index.ts`, `command.ts`, `ask-daemon.ts`, `help.ts`, `usage.ts`) |
-| `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머, 시작 시 복구·종료 시 drain, 대화별 호스트 도구 선택, 드라이버 팩토리 (파일: `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts`, `daemon-promises.ts`) |
+| `src/daemon/` | 배선: store·라우터·어댑터·유닉스 소켓·타이머, 시작 시 복구·종료 시 drain, 대화별 호스트 도구 선택, 드라이버 팩토리. 켜질 때 쓸 모듈을 모두 읽어 둬(`preload-modules.ts`) 그 뒤 설치본 파일이 바뀌어도 새 코드가 섞이지 않는다 (파일: `daemon.ts`, `recovery.ts`, `daemon-sink.ts`, `daemon-host-tools.ts`, `bot-driver.ts`, `daemon-promises.ts`) |
 | `src/core/` | 대화 하나의 직렬 액터(`OriginMailbox`)·origin 라우팅, 채팅 명령, 세션 epoch, 턴 글 조립, 회상, 자식 트리 종료, 파일 감시 (파일: `mailbox.ts`, `origin.ts`, `recall.ts`, `terminate-tree.ts`, `promise-parse.ts`) |
 | `src/omp/` | omp·agy 자식과의 경계. omp 패키지를 import하지 않고 공개 stdio RPC만 말한다. 새 대화용으로 미리 띄운 omp 하나도 여기서 쥔다. 모양을 모르는 값은 `type-guards.ts`의 함수(`rec`·`str`·`num`·`list`·`entriesOf`)로 읽는다. omp가 보낸 글의 모양은 `rpc-frames.ts`의 표로 읽고, 자식 하나(`Life`)와 턴 하나(`Turn`)의 상태는 `rpc-driver.ts`만 쥔다 (파일: `driver.ts`, `rpc-driver.ts`, `rpc-client.ts`, `rpc-frames.ts`, `rpc-tools.ts`, `rpc-child.ts`, `standby.ts`, `agy-driver.ts`, `type-guards.ts`) |
 | `src/channel/` | 플랫폼 무관 어댑터 계약과 공용 전달 펌프 (파일: `adapter.ts`, `port.ts`, `pump.ts`) |

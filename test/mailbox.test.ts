@@ -26,6 +26,7 @@ import {
 	DIALOG_CANCELLED_LINE,
 	NO_MODEL_NOTICE,
 	NOTHING_TO_STOP_TEXT,
+	noticeWithProgress,
 	OWNER_STOPPED_TEXT,
 	STALE_STOP_TEXT,
 	STEER_ANSWER_NOTE,
@@ -882,6 +883,74 @@ describe("mailbox: /new, /status, failures", () => {
 		expect(body).toStartWith("[turn failed] EPROTO: The TLS handshake failed");
 		expect(body).toContain("지금까지 도구 1회");
 		expect(body).toContain("bash");
+		expect(body).not.toContain("(실행 중 중단·결과 불명)");
+	});
+
+	test("a turn that dies mid-tool marks the running tool as interrupted unknown", async () => {
+		driverOptions = {
+			holdTurns: true,
+			events: [{ type: "tool_execution_start", toolCallId: "t1", toolName: "bash", args: { command: "deploy.sh" } }],
+		};
+		const mailbox = router.mailbox(ORIGIN);
+		const row = msg("긴 작업");
+		await router.route(row);
+		const driver = drivers[0] as SteerFailingDriver;
+		driver.onEvent((event) => {
+			if (event.type === "tool_execution_start") driver.failTurn("EPROTO: The TLS handshake failed");
+		});
+		await untilFinal(mailbox, driver, () => {});
+		const body = delivered().join("\n");
+		expect(body).toStartWith("[turn failed] EPROTO: The TLS handshake failed");
+		expect(body).toContain("지금까지 도구 1회");
+		expect(body).toContain("bash");
+		expect(body).toContain("(실행 중 중단·결과 불명)");
+	});
+
+	test("noticeWithProgress distinguishes running, ok, error, and parallel running tools", () => {
+		const base = "[turn failed] boom";
+		const turnOf = (
+			tools: number,
+			recentTools: Parameters<typeof noticeWithProgress>[1]["progress"]["recentTools"],
+		) => ({
+			peer: undefined,
+			progress: { tools, steers: 0, retries: 0, recentTools },
+		});
+		const running = noticeWithProgress(base, turnOf(1, [{ text: "bash `bun test`", state: "running", startedAt: 1 }]));
+		expect(running).toContain("마지막: bash `bun test` (실행 중 중단·결과 불명)");
+
+		const ok = noticeWithProgress(
+			base,
+			turnOf(1, [{ text: "bash `bun test`", state: "ok", startedAt: 1, endedAt: 2 }]),
+		);
+		expect(ok).toContain("마지막: bash `bun test`");
+		expect(ok).not.toContain("(실행 중 중단·결과 불명)");
+		expect(ok).not.toContain("(실패)");
+
+		const failed = noticeWithProgress(
+			base,
+			turnOf(1, [{ text: "bash `bun test`", state: "error", startedAt: 1, endedAt: 2 }]),
+		);
+		expect(failed).toContain("마지막: bash `bun test` (실패)");
+		expect(failed).not.toContain("(실행 중 중단·결과 불명)");
+
+		const parallelMixed = noticeWithProgress(
+			base,
+			turnOf(2, [
+				{ text: "bash `deploy.sh`", state: "running", startedAt: 1 },
+				{ text: "read `a.ts`", state: "ok", startedAt: 2, endedAt: 3 },
+			]),
+		);
+		expect(parallelMixed).toContain("마지막: read `a.ts`");
+		expect(parallelMixed).toContain("실행 중 중단 1건(결과 불명)");
+
+		const parallelBothRunning = noticeWithProgress(
+			base,
+			turnOf(2, [
+				{ text: "bash `deploy.sh`", state: "running", startedAt: 1 },
+				{ text: "bash `migrate.sh`", state: "running", startedAt: 2 },
+			]),
+		);
+		expect(parallelBothRunning).toContain("마지막: bash `migrate.sh` (실행 중 중단·결과 불명) · 외 실행 중 중단 1건");
 	});
 
 	test("a recordAnswer failure at turn end still drains the queued followup", async () => {
@@ -3097,6 +3166,38 @@ describe("mailbox: tool repeat loop (stuck-loop)", () => {
 		expect(steerText).not.toContain("top-secret-bearer-token");
 		await untilFinal(mailbox, driver, () => driver.release());
 		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+	});
+
+	test("files read again after an auto-compaction that compacted are no loop; a skipped one changes nothing", async () => {
+		const reads = (round: string): OmpEvent[] =>
+			["a.ts", "b.ts", "c.ts", "d.ts"].flatMap((path) => [
+				{ type: "tool_execution_start", toolCallId: `${round}-${path}`, toolName: "read", args: { path } },
+				{
+					type: "tool_execution_end",
+					toolCallId: `${round}-${path}`,
+					toolName: "read",
+					result: { content: [{ type: "text", text: `same-${path}` }] },
+				},
+			]);
+		const compacted: OmpEvent = { type: "auto_compaction_end", aborted: false, result: { tokensBefore: 210_000 } };
+		const skipped: OmpEvent = { type: "auto_compaction_end", aborted: false, skipped: true };
+		const fifth = reads("5").slice(0, 2);
+		const events = [
+			...reads("1"),
+			compacted,
+			...reads("2"),
+			compacted,
+			...reads("3"),
+			skipped,
+			...reads("4"),
+			...fifth,
+		];
+		const { mailbox, row, driver } = await loopTurn({ holdTurns: true, events }, "압축 뒤 다시 읽기");
+		await untilFinal(mailbox, driver, () => driver.release());
+		expect(store.getInbound(row.platformMessageId)?.state).toBe("answered");
+		// Only the third read since the last real compaction is a repeat.
+		expect(logLines.filter((line) => line.includes("stuck_loop"))).toHaveLength(1);
+		expect(logLines.some((line) => line.includes("stuck_loop_steer"))).toBe(true);
 	});
 
 	test("aborts on 4th distinct repeated loop after 3 steers and logs steeredCount", async () => {

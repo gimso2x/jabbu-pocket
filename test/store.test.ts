@@ -1213,6 +1213,74 @@ test("r27 F4: an openMonitorLedger open waits for another process's write lock i
 	}
 }, 60_000);
 
+describe("reopening an already-current schema takes no write lock", () => {
+	test("openMonitorLedger and openBotStore succeed immediately while another connection holds BEGIN IMMEDIATE", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-current-open-"));
+		const path = join(dir, "jabbu.db");
+		try {
+			const init = openBotStore(path, { now: () => 1_000 });
+			init.close();
+
+			const holder = new Database(path, { strict: true });
+			holder.run("BEGIN IMMEDIATE");
+			try {
+				const monitors = openMonitorLedger(path, { now: () => 1_000 });
+				expect(monitors.listMonitors()).toEqual([]);
+				monitors.close();
+
+				const reopened = openBotStore(path, { now: () => 1_000 });
+				expect(reopened.recoveredInflight).toBe(0);
+				reopened.close();
+			} finally {
+				holder.run("ROLLBACK");
+				holder.close();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("backfills NULL inbound.thread_ref and recovers inflight deliveries when rows need migration", () => {
+		const dir = mkdtempSync(join(tmpdir(), "jabbu-current-open-needed-"));
+		const path = join(dir, "jabbu.db");
+		try {
+			const init = openBotStore(path, { now: () => 1_000 });
+			init.ensureOrigin("discord/dm/1", "sess/1");
+			init.recordInbound({
+				originKey: "discord/dm/1",
+				platformMessageId: "1:100",
+				textRef: "hello",
+				threadRef: "1:100",
+			});
+			init.recordAnswer({
+				originKey: "discord/dm/1",
+				opRef: "op-1",
+				threadRef: "1:100",
+				parts: ["reply"],
+			});
+			init.close();
+
+			const raw = new Database(path, { strict: true });
+			raw.run("UPDATE inbound SET thread_ref = NULL WHERE platform_message_id = '1:100'");
+			raw.run("UPDATE deliveries SET state = 'inflight' WHERE op_ref = 'op-1'");
+			raw.close();
+
+			const reopened = openBotStore(path, { now: () => 2_000 });
+			try {
+				expect(reopened.getInbound("1:100")?.threadRef).toBe("1:100");
+				expect(reopened.recoveredInflight).toBe(1);
+				const delivery = reopened.listDeliveries({ state: "pending" }).find((row) => row.opRef === "op-1");
+				expect(delivery?.state).toBe("pending");
+				expect(delivery?.redelivered).toBe(true);
+			} finally {
+				reopened.close();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
 describe.skipIf(process.platform === "win32")("owner-only SQLite open permissions", () => {
 	const modeOf = (path: string) => statSync(path).mode & 0o777;
 

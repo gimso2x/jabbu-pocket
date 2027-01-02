@@ -19,6 +19,7 @@ import { ensureDeps } from "../ops/deps";
 import type { Runner } from "../ops/run-types";
 import { processStartedAt } from "../proc-start";
 import { redact } from "../redact";
+import { JABBU_BUN_FLAGS } from "../safety/prompt";
 import { SHARED_APPLY_OPTIONS } from "./apply";
 import { UPDATE_USAGE } from "./usage";
 
@@ -261,7 +262,7 @@ export async function updateCommand(
 			else if (typeof value === "string") childArgs.push(`--${key}`, value);
 		}
 		const child = await deps.spawnApply(
-			[deps.bun, "--no-env-file", join(repoDir, "src", "main.ts"), ...childArgs],
+			[deps.bun, ...JABBU_BUN_FLAGS, join(repoDir, "src", "main.ts"), ...childArgs],
 			json,
 		);
 		return finish({

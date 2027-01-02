@@ -182,7 +182,16 @@ describe("cli-update", () => {
 			expect(await h.run("--detach", "--timeout", "5")).toBe(0);
 			expect(h.ensured).toHaveLength(1);
 			expect(h.applied).toEqual([
-				["bun", "--no-env-file", join(h.repo, "src", "main.ts"), "apply", "--detach", "--timeout", "5"],
+				[
+					"bun",
+					"--no-env-file",
+					"--config=/dev/null",
+					join(h.repo, "src", "main.ts"),
+					"apply",
+					"--detach",
+					"--timeout",
+					"5",
+				],
 			]);
 			expect(text(h.out)).toContain("started");
 			for (const rc of [1, 3]) {

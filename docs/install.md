@@ -298,7 +298,7 @@ jb doctor
 - `omp runtime`: `omp --version`이 `omp/<버전>`을 내는지(데몬이 omp를 띄우기 전마다 하는 검사와 같음).
 - `omp prompt file`: `omp --help`의 `--append-system-prompt` 줄이 파일 지원을 말하지 않으면 경고합니다. jabbu는 시스템 프롬프트를 파일 경로로 넘기므로, 파일을 못 읽는 옛 omp는 경로 글자를 프롬프트로 씁니다.
 - `omp models`: 봇이 omp에 주는 환경으로 `omp models --json`을 돌려 `available=0`이면 실패합니다. 로그인도 API 키도 없으면 모든 턴이 `No default model selected`로 실패하고 대화창에 `[turn failed] omp_no_model …`이 갑니다. config에 `model`이 있으면 목록에 있는지도 봅니다(없으면 `omp model` 줄 실패).
-- `omp judge`: omp의 `modelRoles.judge`가 정해져 있으면 `ok omp judge: <모델>`, 비어 있으면 경고, 읽지 못하면 `warn omp judge: 확인 불가 (<사유>)`입니다.
+- `omp judge`: omp의 `modelRoles.judge`가 정해져 있으면 `ok omp judge: <모델>`, 비어 있으면 경고, 읽지 못하면 `warn omp judge: 확인 불가 (<사유>)`입니다. 그 모델이 채팅 모델 목록에도 판정 전용 목록(`omp models --json --kind judge`)에도 없으면 `warn config model`로 알립니다.
 - 토큰 파일 0600과 `discord users/@me`·`discord gateway/bot` 호출을 확인해 `ok discord …`로 보입니다(데몬이 떠 있으면 하트비트의 `discord gateway` 줄도 함께, 데몬 `daemon_ready` 로그에도 discord 상태).
 - 백업 번들 존재·나이(36시간). `jabbu.db`가 아직 없는 첫 설치는 `warn backup bundle: stamp=missing …`이며 종료 코드에 안 들어가고, 서비스를 띄우면 데몬이 첫 백업을 만들어 `ok`가 됩니다. `jabbu.db`는 데몬이 처음 뜰 때 만들어지므로 그 전의 `jb backup`은 `db_missing`으로 실패합니다.
 - config에 `dispatchHosts`가 있으면 호스트마다 `ssh -o BatchMode=yes -o ConnectTimeout=5 <ssh> true` → `ok dispatch host <이름>: ssh <별칭>` 또는 `fail dispatch host <이름>: <ssh stderr 첫 줄> (warning only)`(꺼 둔 호스트일 수 있어 종료 코드는 그대로). `ssh-omp` 호스트는 다음 줄로 `ssh-omp runtime on <이름>` 점검도 같은 규칙으로 냅니다.
@@ -310,7 +310,7 @@ jb doctor
 [`packaging/`](../packaging)의 `jabbu.service`·`jabbu-backup.service`·`.timer`·`jabbu-gc.service`·`.timer`·`jabbu-dashboard.service`는 템플릿이며, `units render`가 `@BUN@`·`@REPO_DIR@`를 지금 실행한 bun(`process.execPath`)·이 체크아웃으로, `@PATH@`를 그 bun 폴더·`~/.local/bin`·`~/.bun/bin`(`HOME` 기준)과 `/usr/local/bin:/usr/bin:/bin`으로 채워 씁니다.
 `jabbu-dashboard.service`(`ExecStart=… src/main.ts dashboard`, `Restart=on-failure`)는 config에 `dashboard.port`를 넣은 뒤 `systemctl --user enable --now jabbu-dashboard`로 켭니다(데몬 재시작 불필요).
 
-- 서비스 `ExecStart`는 bun에 `--no-env-file`을 붙입니다(bun이 작업 디렉터리·`~/.env`를 읽어 자식에게 물려주면 omp 자식 환경에 그 키가 한 번 더 섞임. omp는 자기 `~/.env`를 스스로 읽음).
+- 서비스 `ExecStart`는 bun에 `--no-env-file --config=/dev/null`을 붙입니다. `--no-env-file`은 bun이 작업 디렉터리·`~/.env`를 읽어 자식에게 물려주지 않게 하고(omp 자식 환경에 그 키가 한 번 더 섞임. omp는 자기 `~/.env`를 스스로 읽음), `--config=/dev/null`은 작업 디렉터리 `bunfig.toml`의 `preload`가 실행되지 않게 합니다. `jb`(`src/main.ts`의 shebang)에도 같은 두 플래그가 붙습니다.
 - `JABBU_HOME`을 지정했으면 서비스마다 `Environment=JABBU_HOME=<경로>`가 들어갑니다.
 - `jabbu-gc.service`는 `gc --after-backup`으로 돌아, 04:30 백업이 있으면 그대로 쓰고 없거나 1시간이 지났으면 백업부터 만듭니다([백업](operations.md#백업)). `Requires=jabbu-backup.service`가 든 예전 유닛은 매일 백업을 두 번 돌리니, 그 파일을 옮겨 두고 `jb units render`와 `systemctl --user daemon-reload`를 다시 실행합니다.
 
@@ -362,9 +362,9 @@ systemctl --user enable --now jabbu-<이름> jabbu-<이름>-backup.timer jabbu-<
 ```sh
 # 재기동 루프: 데몬이 끝나면 5초 뒤 다시 띄운다(jabbu.lock 잠금이 있어 데몬이 둘 뜨지 않음)
 mkdir -p ~/.jabbu/logs
-setsid nohup sh -c 'cd ~/opt/jabbu && while :; do bun --no-env-file src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
+setsid nohup sh -c 'cd ~/opt/jabbu && while :; do bun --no-env-file --config=/dev/null src/main.ts daemon; sleep 5; done' >> ~/.jabbu/logs/daemon-loop.log 2>&1 &
 # cron이 있으면 타이머 대신
-( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/opt/jabbu && bun --no-env-file src/main.ts backup'; echo '45 4 * * * cd ~/opt/jabbu && bun --no-env-file src/main.ts gc' ) | crontab -
+( crontab -l 2>/dev/null; echo '30 4 * * * cd ~/opt/jabbu && bun --no-env-file --config=/dev/null src/main.ts backup'; echo '45 4 * * * cd ~/opt/jabbu && bun --no-env-file --config=/dev/null src/main.ts gc' ) | crontab -
 # 새 버전 반영: drain 뒤 잠금 파일의 pid로 SIGTERM — 루프가 새 코드로 다시 띄운다
 jb update --no-restart && jb drain --wait --timeout 60 \
   && kill -TERM "$(bun -e 'console.log(JSON.parse(await Bun.file(process.env.HOME + "/.jabbu/jabbu.lock").text()).pid)')"

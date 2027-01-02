@@ -2,7 +2,8 @@
  * Tool repeat-loop detection, ported to TypeScript from omp-bot (commit 2173ea1, `src/stuck.mjs`, MIT License,
  * Copyright (c) 2026 omp-bot contributors). Messages were rewritten in Korean; exempt tools were added for jabbu.
  * Fingerprint = tool name + args + result (isError): same args with a changed result is progress. Counts span the
- * whole turn, so an A,B,A,B loop is caught too; only empty `wait` counts restart, on a result new to the turn.
+ * whole turn, so an A,B,A,B loop is caught too. They restart when the session is compacted (the model lost the earlier
+ * results and has to ask again); empty `wait` counts also restart on a result new to the turn.
  * Pure functions: no model, no process.
  */
 
@@ -118,6 +119,8 @@ export interface StuckDetector {
 	 * are ignored). Returns a steer at most once per fingerprint up to `maxSteers` and a cancel at most once per turn.
 	 */
 	observe(event: OmpEvent): StuckHit | null;
+	/** The session was compacted: what was called and steered before is gone from the model's context, so counting starts over. */
+	compacted(): void;
 }
 
 export interface StuckDetectorOptions {
@@ -132,7 +135,8 @@ export function createStuckDetector({
 	maxSteers = STUCK_MAX_STEERS,
 }: StuckDetectorOptions = {}): StuckDetector {
 	const steerCap = Math.max(1, Math.trunc(Number.isFinite(maxSteers) ? maxSteers : STUCK_MAX_STEERS));
-	const argsByCall = new Map<string, unknown>();
+	/** The running calls, each with how many steers had gone out when it started. */
+	const running = new Map<string, { args: unknown; steers: number }>();
 	const counts = new Map<string, number>();
 	const steered = new Set<string>();
 	const emptyWaits = new Set<string>();
@@ -140,17 +144,23 @@ export function createStuckDetector({
 	let cancelled = false;
 	return {
 		receipts,
+		compacted() {
+			counts.clear();
+			steered.clear();
+			emptyWaits.clear();
+		},
 		observe(event) {
 			if (cancelled) return null;
 			receipts.observe(event);
 			const callId = typeof event.toolCallId === "string" ? event.toolCallId : undefined;
 			if (event.type === "tool_execution_start") {
-				if (callId !== undefined) argsByCall.set(callId, event.args);
+				if (callId !== undefined) running.set(callId, { args: event.args, steers: steered.size });
 				return null;
 			}
 			if (event.type !== "tool_execution_end") return null;
-			const args = callId === undefined ? undefined : argsByCall.get(callId);
-			if (callId !== undefined) argsByCall.delete(callId);
+			const started = callId === undefined ? undefined : running.get(callId);
+			if (callId !== undefined) running.delete(callId);
+			const args = started?.args;
 			const toolName = typeof event.toolName === "string" ? event.toolName : "";
 			// No result (agy's edit_file reports only its path): a repeat cannot be told from progress, so it is not counted.
 			if (event.result === undefined || exempt(toolName, args, event.result)) return null;
@@ -170,6 +180,8 @@ export function createStuckDetector({
 			}
 			if (count >= STUCK_STEER_AT * margin && !steered.has(fingerprint)) {
 				if (steered.size >= steerCap) {
+					// Started beside the calls those steers were about: the model has not read them yet.
+					if (started !== undefined && started.steers < steerCap) return null;
 					cancelled = true;
 					return { action: "cancel", toolName, count, steeredCount: steered.size };
 				}

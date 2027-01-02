@@ -4,10 +4,12 @@
 import type { OmpEvent } from "./driver";
 import { DIALOG_METHODS } from "./rpc-dialog";
 
-/** 세션을 다시 바쁘게 만들 수 있는 이벤트: 목표·루프가 갱신되거나 에이전트/도구 실행이 시작된 순간. */
+/** 세션을 다시 바쁘게 만들 수 있는 이벤트: 목표·루프·어드바이저 검토·일시정지가 갱신되거나 에이전트/도구 실행이 시작된 순간. */
 const STALE_IDLE_EVENTS: ReadonlySet<string> = new Set([
 	"goal_updated",
 	"loop_updated",
+	"advisor_reviewing_changed",
+	"paused_changed",
 	"agent_start",
 	"tool_execution_start",
 ]);

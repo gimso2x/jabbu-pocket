@@ -44,9 +44,10 @@ export const JABBU_MAIN = join(import.meta.dir, "..", "main.ts");
 export const JABBU_BUN = process.execPath;
 /**
  * Bun reads the working directory's `.env` on its own (a daemon started from `$HOME` thus takes `~/.env`) and hands those variables to every child it starts, so each omp would get them a second time on top of its own `~/.env` read.
- * Every command line this file writes for a detached run carries the flag the service units carry.
+ * `--no-env-file` stops only `.env`; `--config=/dev/null` also keeps a `bunfig.toml` `preload` of the working directory from running.
+ * Every launch of `main.ts` carries both, as the shebang and the service units do.
  */
-export const JABBU_NO_ENV_FILE = "--no-env-file";
+export const JABBU_BUN_FLAGS = ["--no-env-file", "--config=/dev/null"] as const;
 
 /** One shell word: as it is when every character is plain, single-quoted otherwise. */
 const shellWord = (word: string): string =>
@@ -61,7 +62,7 @@ export function jabbuCli(
 	bun: string = JABBU_BUN,
 	main: string = JABBU_MAIN,
 ): string {
-	const cli = `${shellWord(bun)} ${JABBU_NO_ENV_FILE} ${shellWord(main)}`;
+	const cli = `${shellWord(bun)} ${JABBU_BUN_FLAGS.join(" ")} ${shellWord(main)}`;
 	const raw = env.JABBU_HOME;
 	if (raw === undefined || raw === "") return cli;
 	const home = raw === "~" ? homedir() : raw.startsWith("~/") ? join(homedir(), raw.slice(2)) : raw;

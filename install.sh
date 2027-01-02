@@ -41,11 +41,15 @@ if ! command -v bun >/dev/null 2>&1; then
   bun:  curl -fsSL https://bun.sh/install | bash && export PATH=\"\$HOME/.bun/bin:\$PATH\""
 fi
 [ -z "$missing" ] || fail "필요한 명령이 없습니다. 아래를 실행한 뒤 다시 실행하세요:$missing"
-if [ -e "$dir" ]; then
+if [ -e "$dir" ] || [ -L "$dir" ]; then
 	fail "$dir 이(가) 이미 있습니다. 업데이트는 그 폴더에서 'jb update', 새로 설치하려면 JABBU_DIR로 다른 폴더를 주세요."
 fi
 
 mkdir -p "$(dirname "$dir")"
+# mkdir가 성공해야 이 실행이 만든 폴더다. bun install이 끝나기 전에 실패하면 그 폴더만 지워 다시 실행할 수 있게 한다.
+mkdir "$dir"
+case "$dir" in /*) made="$dir" ;; *) made="$PWD/$dir" ;; esac
+trap 'rm -rf -- "$made"' EXIT
 git clone -q "$repo_url" "$dir"
 cd "$dir"
 tag="${JABBU_TAG:-$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)}"
@@ -53,6 +57,7 @@ tag="${JABBU_TAG:-$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "릴리즈 태그 $tag 가 없습니다."
 git checkout -q -B main "$tag"
 bun install --frozen-lockfile
+trap - EXIT
 if [ "${JABBU_NO_LINK:-}" != 1 ]; then
 	# bun link의 안내("To use jabbu-pocket in a project…")는 이 설치와 무관하다. 오류는 stderr로 그대로 나온다.
 	bun link >/dev/null
@@ -93,7 +98,7 @@ off) echo "메모리 임베딩: 건너뜀(나중에: jb omp embedding setup --lo
 		[ -z "${JABBU_MEMORY_EMBEDDING_KEY_FILE:-}" ] || set -- "$@" --key-file "$JABBU_MEMORY_EMBEDDING_KEY_FILE"
 	fi
 	echo "메모리 임베딩 설정: jb omp embedding setup $*"
-	bun --no-env-file src/main.ts omp embedding setup "$@" ||
+	bun --no-env-file --config=/dev/null src/main.ts omp embedding setup "$@" ||
 		fail "메모리 임베딩 설정 실패(설치는 끝났습니다). 원인을 고친 뒤: jb omp embedding setup $*"
 	;;
 esac

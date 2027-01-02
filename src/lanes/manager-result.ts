@@ -8,7 +8,7 @@ import type { LaneCardView } from "./card";
 import { unmention } from "./chat-text";
 import type { LaneCore } from "./core";
 import { REVIEW_FILE_SUFFIXES } from "./manager-constants";
-import { editCard, ownerOf, postCard, postInThread } from "./manager-thread-io";
+import { editCard, ownerOf, postCard, postInThread, retireStaleCards } from "./manager-thread-io";
 import type { LaneManagerDeps, SettleOutcome } from "./manager-types";
 import { tellParent } from "./parent-followup";
 import { moveCardPointer } from "./proof-card-guard";
@@ -29,8 +29,31 @@ export async function showLaneResult(deps: LaneManagerDeps, lane: LaneRow, fresh
 		if (old !== undefined) await editCard(deps, lane, old, view);
 		return;
 	}
-	moveCardPointer(deps.store, lane, cardTs);
-	if (old !== undefined) await editCard(deps, lane, old, { kind: "superseded" });
+	await retireStaleCards(deps, moveCardPointer(deps.store, lane, cardTs), cardTs);
+}
+
+/**
+ * Draws the lane's card as the landing stands, again for as long as the lane moved while it was being drawn: a late
+ * `머지 중` never stays over the result or over a card that asks again.
+ */
+export async function drawLandingCard(core: LaneCore, name: string, cardTs: string): Promise<void> {
+	const { deps } = core;
+	let drawn: string | undefined;
+	for (;;) {
+		const lane = deps.store.getLane(name);
+		const land = lane?.meta.land;
+		const now = JSON.stringify([lane?.status, land?.state, land?.requestedBy, land?.cardTs]);
+		if (lane === undefined || now === drawn) return;
+		drawn = now;
+		const ownerUserId = ownerOf(deps, lane);
+		let view: LaneCardView = { kind: "result", ownerUserId };
+		if (lane.status !== "closed" || land?.cardTs !== cardTs) view = { kind: "superseded" };
+		else if (land.state === "pending" && land.requestedBy !== undefined)
+			view = { kind: "merging", queued: deps.laneBusy?.(lane.originKey) === true };
+		else if (land.state === "pending")
+			view = { kind: "ask", ownerUserId, skipped: land.autoLandHeld === undefined ? undefined : [land.autoLandHeld] };
+		await editCard(deps, lane, cardTs, view);
+	}
 }
 
 /** A tick's not-done verdict reached while frozen: the claim stays `done-claimed` for the first tick after unfreeze. */

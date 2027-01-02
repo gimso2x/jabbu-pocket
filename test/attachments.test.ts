@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { createCipheriv, createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import {
 	saveInboundAttachment,
 	sniffImageMime,
 } from "../src/channel/attachments";
+import { isTruncatedPdf, pdfNeedsPassword } from "../src/channel/pdf";
 import type { CoreSink, DeliverySource } from "../src/channel/types";
 import { DiscordAdapter } from "../src/discord/adapter";
 import { discordCdnAllowed, downloadDiscordAttachment } from "../src/discord/attachments";
@@ -887,5 +888,263 @@ describe("audio/video attachment extension mapping and scan skip", () => {
 		);
 		expect(note).toContain(FLAG);
 		expect(logs).toContain("injection_flagged");
+	});
+});
+
+describe("PDF integrity and open-password detection", () => {
+	const PDF_PADDING = Buffer.from("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a", "hex");
+	const MINIMAL_PDF = Buffer.from("%PDF-1.4\n1 0 obj <<>> endobj\n%%EOF\n", "latin1");
+	const DOC_ID = Buffer.from("0123456789abcdef", "hex");
+	const OWNER_HASH = Buffer.alloc(32, 0xaa);
+
+	function rc4(key: Uint8Array, data: Uint8Array): Buffer {
+		const state = Uint8Array.from({ length: 256 }, (_, i) => i);
+		for (let i = 0, j = 0; i < 256; i++) {
+			const si = state[i] ?? 0;
+			j = (j + si + (key[i % key.length] ?? 0)) & 255;
+			state[i] = state[j] ?? 0;
+			state[j] = si;
+		}
+		const out = Buffer.alloc(data.length);
+		for (let idx = 0, i = 0, j = 0; idx < data.length; idx++) {
+			i = (i + 1) & 255;
+			const si = state[i] ?? 0;
+			j = (j + si) & 255;
+			const sj = state[j] ?? 0;
+			state[i] = sj;
+			state[j] = si;
+			out[idx] = (data[idx] ?? 0) ^ (state[(si + sj) & 255] ?? 0);
+		}
+		return out;
+	}
+
+	function padPassword(password: string): Buffer {
+		const raw = Buffer.from(password, "latin1");
+		return Buffer.concat([raw, PDF_PADDING]).subarray(0, 32);
+	}
+
+	function legacyEncryptDict(opts: {
+		revision: 2 | 3 | 4;
+		version: 1 | 2 | 4;
+		password: string;
+		lengthBits?: number;
+		metadata?: boolean;
+		indirect?: boolean;
+		prefixId?: string;
+	}): Buffer {
+		const permissions = -4;
+		const permBuf = Buffer.alloc(4);
+		permBuf.writeInt32LE(permissions);
+		const lengthBytes =
+			opts.version === 4 ? 16 : opts.revision === 2 || opts.lengthBits === undefined ? 5 : opts.lengthBits / 8;
+		const hash = createHash("md5").update(padPassword(opts.password)).update(OWNER_HASH).update(permBuf).update(DOC_ID);
+		if (opts.revision >= 4 && opts.metadata === false) hash.update(Buffer.from([0xff, 0xff, 0xff, 0xff]));
+		let key = hash.digest().subarray(0, lengthBytes);
+		if (opts.revision >= 3) {
+			for (let r = 0; r < 50; r++) key = createHash("md5").update(key).digest().subarray(0, lengthBytes);
+		}
+		let u: Buffer;
+		if (opts.revision === 2) {
+			u = rc4(key, PDF_PADDING);
+		} else {
+			let data: Buffer = createHash("md5").update(PDF_PADDING).update(DOC_ID).digest();
+			for (let r = 0; r < 20; r++)
+				data = rc4(
+					key.map((b) => b ^ r),
+					data,
+				);
+			u = Buffer.concat([data, Buffer.alloc(16, 0)]);
+		}
+		const parts = [
+			"/Filter /Standard",
+			`/V ${opts.version}`,
+			`/R ${opts.revision}`,
+			opts.lengthBits === undefined ? "" : `/Length ${opts.lengthBits}`,
+			`/P ${permissions}`,
+			`/O <${OWNER_HASH.toString("hex")}>`,
+			`/U <${u.toString("hex")}>`,
+			opts.metadata === undefined ? "" : `/EncryptMetadata ${opts.metadata ? "true" : "false"}`,
+		]
+			.filter((part) => part !== "")
+			.join(" ");
+		const idPrefix = opts.prefixId ?? "";
+		if (opts.indirect) {
+			return Buffer.from(
+				`%PDF-1.4\n${idPrefix}7 0 obj\n<< ${parts} >>\nendobj\ntrailer << /Encrypt 7 0 R /ID [<${DOC_ID.toString("hex")}> <${DOC_ID.toString("hex")}>] >>\n%%EOF\n`,
+				"latin1",
+			);
+		}
+		return Buffer.from(
+			`%PDF-1.4\n${idPrefix}trailer << /Encrypt << ${parts} >> /ID [<${DOC_ID.toString("hex")}> <${DOC_ID.toString("hex")}>] >>\n%%EOF\n`,
+			"latin1",
+		);
+	}
+
+	function hardenedUserEntry(password: string, revision: 5 | 6): Buffer {
+		const salt = Buffer.from("1122334455667788", "hex");
+		const pw = Buffer.from(password, "utf8");
+		let key = createHash("sha256").update(pw).update(salt).digest();
+		if (revision === 6) {
+			const algs = ["sha256", "sha384", "sha512"] as const;
+			let last = 0;
+			for (let round = 0; round < 64 || last > round - 32; round++) {
+				const cipher = createCipheriv("aes-128-cbc", key.subarray(0, 16), key.subarray(16, 32)).setAutoPadding(false);
+				const data = Buffer.concat([pw, key]).subarray(0, pw.length + key.length);
+				const repeated = Buffer.concat(Array.from({ length: 64 }, () => data));
+				const encrypted = Buffer.concat([cipher.update(repeated), cipher.final()]);
+				let sum = 0;
+				for (let i = 0; i < 16; i++) sum += encrypted[i] ?? 0;
+				key = createHash(algs[sum % 3] ?? "sha256")
+					.update(encrypted)
+					.digest();
+				last = encrypted.at(-1) ?? 0;
+			}
+			key = key.subarray(0, 32);
+		}
+		return Buffer.concat([key, salt, Buffer.alloc(8, 0)]);
+	}
+
+	function modernEncryptPdf(password: string, revision: 5 | 6): Buffer {
+		const u = hardenedUserEntry(password, revision);
+		return Buffer.from(
+			`%PDF-1.7\ntrailer << /Encrypt << /Filter /Standard /V 5 /R ${revision} /O <${OWNER_HASH.toString("hex")}> /U <${u.toString("hex")}> >> >>\n%%EOF\n`,
+			"latin1",
+		);
+	}
+
+	test("isTruncatedPdf checks %PDF- and %%EOF within 1024 bytes of each edge", () => {
+		expect(isTruncatedPdf(MINIMAL_PDF)).toBe(false);
+		expect(isTruncatedPdf(Buffer.concat([Buffer.alloc(100, 0x20), MINIMAL_PDF, Buffer.alloc(100, 0x20)]))).toBe(false);
+		expect(isTruncatedPdf(Buffer.from("1 0 obj <<>> endobj\n%%EOF\n", "latin1"))).toBe(true);
+		expect(isTruncatedPdf(Buffer.from("%PDF-1.4\n1 0 obj <<>> endobj\n", "latin1"))).toBe(true);
+		expect(isTruncatedPdf(new Uint8Array(0))).toBe(true);
+		expect(isTruncatedPdf(Buffer.concat([Buffer.alloc(1025, 0x20), MINIMAL_PDF]))).toBe(true);
+		expect(isTruncatedPdf(Buffer.concat([MINIMAL_PDF, Buffer.alloc(1025, 0x20)]))).toBe(true);
+	});
+
+	test("pdfNeedsPassword distinguishes permissions-only from open-password PDFs across R2-R6", () => {
+		expect(pdfNeedsPassword(MINIMAL_PDF)).toBe(false);
+
+		const openFreeCases: Array<[string, Buffer]> = [
+			["R2 empty", legacyEncryptDict({ revision: 2, version: 1, password: "" })],
+			["R3 empty", legacyEncryptDict({ revision: 3, version: 2, password: "", lengthBits: 128 })],
+			["R4 empty metadata=true", legacyEncryptDict({ revision: 4, version: 4, password: "", metadata: true })],
+			["R4 empty metadata=false", legacyEncryptDict({ revision: 4, version: 4, password: "", metadata: false })],
+			["R4 indirect empty", legacyEncryptDict({ revision: 4, version: 4, password: "", indirect: true })],
+			["R5 empty", modernEncryptPdf("", 5)],
+			["R6 empty", modernEncryptPdf("", 6)],
+			[
+				"non-array /ID before real /ID",
+				legacyEncryptDict({ revision: 3, version: 2, password: "", lengthBits: 128, prefixId: "/ID /bogus\n" }),
+			],
+		];
+		for (const [label, pdf] of openFreeCases) {
+			expect(pdfNeedsPassword(pdf), label).toBe(false);
+		}
+
+		const lockedCases: Array<[string, Buffer]> = [
+			["R2 password", legacyEncryptDict({ revision: 2, version: 1, password: "secret" })],
+			["R3 password", legacyEncryptDict({ revision: 3, version: 2, password: "secret", lengthBits: 128 })],
+			["R4 password metadata=true", legacyEncryptDict({ revision: 4, version: 4, password: "secret", metadata: true })],
+			[
+				"R4 password metadata=false",
+				legacyEncryptDict({ revision: 4, version: 4, password: "secret", metadata: false }),
+			],
+			["R4 indirect password", legacyEncryptDict({ revision: 4, version: 4, password: "secret", indirect: true })],
+			["R5 password", modernEncryptPdf("secret", 5)],
+			["R6 password", modernEncryptPdf("secret", 6)],
+			[
+				"public-key filter",
+				Buffer.from("%PDF-1.7\ntrailer << /Encrypt << /Filter /Adobe.PubSec >> >>\n%%EOF\n", "latin1"),
+			],
+		];
+		for (const [label, pdf] of lockedCases) {
+			expect(pdfNeedsPassword(pdf), label).toBe(true);
+		}
+	});
+
+	test("pdfNeedsPassword fails open on malformed or deeply nested /Encrypt dictionaries", () => {
+		const deep = Buffer.from(`%PDF-1.4\ntrailer << /Encrypt ${"<< ".repeat(80)}>> >>\n%%EOF\n`, "latin1");
+		const zeroLength = Buffer.from(
+			`%PDF-1.4\ntrailer << /Encrypt << /Filter /Standard /V 2 /R 3 /Length 0 /O <${OWNER_HASH.toString("hex")}> /U <${"00".repeat(32)}> >> >>\n%%EOF\n`,
+			"latin1",
+		);
+		const shortUser = Buffer.from(
+			`%PDF-1.4\ntrailer << /Encrypt << /Filter /Standard /V 5 /R 5 /O <${OWNER_HASH.toString("hex")}> /U <0102> >> >>\n%%EOF\n`,
+			"latin1",
+		);
+		const unclosed = Buffer.from("%PDF-1.4\ntrailer << /Encrypt << /Filter /Standard\n%%EOF\n", "latin1");
+		expect(pdfNeedsPassword(deep)).toBe(false);
+		expect(pdfNeedsPassword(zeroLength)).toBe(false);
+		expect(pdfNeedsPassword(shortUser)).toBe(false);
+		expect(pdfNeedsPassword(unclosed)).toBe(false);
+	});
+
+	test("saveInboundAttachment accepts valid and permissions-only PDFs and rejects truncated or password PDFs", async () => {
+		const inbound = join(dir, "media", "inbound");
+		async function savePdf(id: string, name: string, mimetype: string, bytes: Uint8Array, message = "m-pdf") {
+			const logs: string[] = [];
+			const log = createLogger({ sink: (line) => logs.push(line), clock: { now: () => 1_800_000_000_300 }, redact });
+			const messageDir = join(inbound, message);
+			const note = await saveInboundAttachment({
+				file: { id, name, mimetype, url: `https://cdn.discordapp.com/attachments/1/${id}/${name}` },
+				dir: messageDir,
+				where: { channel: "c1", id: message },
+				log,
+				download: async ({ destPath }) => {
+					await fsPromises.mkdir(dirname(destPath), { recursive: true });
+					await fsPromises.writeFile(destPath, bytes);
+				},
+			});
+			const key = createHash("sha256").update(id).digest("hex").slice(0, 12);
+			return { note, logs: logs.join("\n"), dest: join(messageDir, `doc_${key}.pdf`) };
+		}
+
+		const valid = await savePdf("pdf-ok-1", "report.pdf", "application/pdf", MINIMAL_PDF);
+		expect(valid.note).toBe(`[첨부: ${valid.dest} (application/pdf)]`);
+		expect(valid.logs).toContain("attachment_saved");
+		expect(existsSync(valid.dest)).toBe(true);
+
+		const byExt = await savePdf("pdf-ok-2", "notes.pdf", "application/octet-stream", MINIMAL_PDF);
+		expect(byExt.note).toBe(`[첨부: ${byExt.dest} (application/octet-stream)]`);
+		expect(existsSync(byExt.dest)).toBe(true);
+
+		const permOnly = await savePdf(
+			"pdf-perm",
+			"readonly.pdf",
+			"application/pdf",
+			legacyEncryptDict({ revision: 3, version: 2, password: "", lengthBits: 128 }),
+		);
+		expect(permOnly.note).toBe(`[첨부: ${permOnly.dest} (application/pdf)]`);
+		expect(existsSync(permOnly.dest)).toBe(true);
+
+		const truncated = await savePdf(
+			"pdf-trunc",
+			"cut.pdf",
+			"application/pdf",
+			Buffer.from("%PDF-1.4\ntruncated body", "latin1"),
+		);
+		expect(truncated.note).toBe("[첨부 실패: cut.pdf — 잘리거나 손상된 PDF(헤더 또는 %%EOF 누락)]");
+		expect(truncated.logs).toContain("attachment_pdf_invalid");
+		expect(truncated.logs).toContain("reason=truncated");
+		expect(truncated.logs).not.toContain("attachment_saved");
+		expect(existsSync(truncated.dest)).toBe(false);
+
+		const locked = await savePdf("pdf-lock", "secret.pdf", "application/pdf", modernEncryptPdf("pw", 6));
+		expect(locked.note).toBe("[첨부 실패: secret.pdf — 암호가 걸린 PDF(열기 암호 필요)]");
+		expect(locked.logs).toContain("attachment_pdf_invalid");
+		expect(locked.logs).toContain("reason=password_protected");
+		expect(locked.logs).not.toContain("attachment_saved");
+		expect(existsSync(locked.dest)).toBe(false);
+
+		// Pre-existing truncated PDF on disk is caught on reuse and removed.
+		const cachedId = "pdf-cached-trunc";
+		const cachedKey = createHash("sha256").update(cachedId).digest("hex").slice(0, 12);
+		const cachedPath = join(inbound, "m-old", `doc_${cachedKey}.pdf`);
+		await fsPromises.mkdir(dirname(cachedPath), { recursive: true });
+		await fsPromises.writeFile(cachedPath, Buffer.from("not a pdf", "latin1"));
+		const reused = await savePdf(cachedId, "stale.pdf", "application/pdf", MINIMAL_PDF, "m-new");
+		expect(reused.note).toBe("[첨부 실패: stale.pdf — 잘리거나 손상된 PDF(헤더 또는 %%EOF 누락)]");
+		expect(existsSync(cachedPath)).toBe(false);
 	});
 });

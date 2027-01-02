@@ -515,7 +515,8 @@ describe("adapter attachment path", () => {
 			["a/b\\c:d.txt", "text/plain"],
 		] as const;
 		const files = names.map(([filename, content_type], i) => attachment(i + 1, { filename, content_type }));
-		for (const f of files) transport.downloads.set(f.url, PNG);
+		const minimalPdf = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
+		for (const f of files) transport.downloads.set(f.url, f.content_type === "application/pdf" ? minimalPdf : PNG);
 		await transport.emitMessage(dm({ content: "", attachments: files.slice(0, 6) }));
 		await transport.emitMessage(dm({ content: "", id: "700000000000000200", attachments: files.slice(6) }));
 		const paths = store.listInbound().flatMap((r) => notePaths(r.textRef));

@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { worktreePathOf } from "./docs";
 import type { LaneHostOps } from "./host";
 import { type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
-import { type LaneRemoval, laneTreeLeft } from "./lane-tree";
+import { type LaneRemoval, type LaneRemoved, laneTreeLeft } from "./lane-tree";
 import { defaultGit } from "./verify";
 
 export { archiveLaneProgress, type LaneArtifactDeps, preserveLaneArtifacts } from "./lane-artifacts";
@@ -17,7 +17,7 @@ export function laneWorktreeDirTaken(repo: string, laneId: string): boolean {
  * The one way a lane's worktree goes (landing, discard, a refused launch, a merge made outside): its recorded file
  * evidence is kept first (`preserveLaneArtifacts`), then the worktree and branch are removed. A removal that fails
  * is logged here and left to the caller, never thrown — the lane already landed or closed. Returns what is still
- * there, so the caller can say what survived.
+ * there and why, so the caller can say what survived.
  */
 export async function removeLaneWorktreeOf(
 	deps: LaneArtifactDeps,
@@ -25,13 +25,16 @@ export async function removeLaneWorktreeOf(
 	name: string,
 	input: LaneRemoval,
 	preserve = true,
-): Promise<string[]> {
-	const warn = (e: unknown) =>
-		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, ...input, error: String(e) });
+): Promise<LaneRemoved> {
+	const { repo, worktree, branch } = input;
+	const warn = (e: unknown) => {
+		deps.log.warn("lane_worktree_cleanup_failed", { lane: name, repo, worktree, branch, error: String(e) });
+		return undefined;
+	};
 	// `preserve` is false on a retry: the first attempt already kept (or reported) the evidence.
 	if (preserve) await preserveLaneArtifacts(deps, name, input.worktree, ops);
-	await ops.removeWorktree(input).catch(warn);
-	return laneTreeLeft(defaultGit, input);
+	const kept = await ops.removeWorktree(input).catch(warn);
+	return { left: await laneTreeLeft(defaultGit, input), kept };
 }
 
 /** Why a refused start left something behind: the removal is retried once after a worktree prune (a stale admin
@@ -43,13 +46,13 @@ export async function cleanupStartLeftovers(
 	input: { repo: string; worktree: string; branch: string; laneId: string },
 ): Promise<void> {
 	const tree = { repo: input.repo, worktree: input.worktree, branch: input.branch };
-	let left = await removeLaneWorktreeOf(deps, ops, input.laneId, tree);
+	let { left } = await removeLaneWorktreeOf(deps, ops, input.laneId, tree);
 	if (left.length === 0) return;
 	try {
 		await defaultGit(["-C", input.repo, "worktree", "prune"]);
 	} catch {
 		// The retry below reports what still stands.
 	}
-	left = await removeLaneWorktreeOf(deps, ops, input.laneId, tree, false);
+	({ left } = await removeLaneWorktreeOf(deps, ops, input.laneId, tree, false));
 	if (left.length > 0) deps.log.warn("lane_worktree_cleanup_left", { lane: input.laneId, left: left.join(", ") });
 }

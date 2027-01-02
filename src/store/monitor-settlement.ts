@@ -20,6 +20,16 @@ export const withoutMarkerLines = (answer: string): string => {
 	return lines.join("\n").trim();
 };
 
+/**
+ * A monitor report whose model stopped right after opening bold (`**`), a heading (`##`..`######`), or a fenced code
+ * block (```` ``` ````) with no letter, digit, or underscore in any script (e.g. `"🔍 **"`). Normal short replies
+ * (`"OK"`, `"42"`, `"½"`, `"✅"`, `"#"`, `"***"`, `"[SILENT]"`, `"🔍 **Report"`) return false.
+ */
+const UNFINISHED_MARKDOWN_ANSWER = /^[^\p{L}\p{N}_*#`]*(?:\*\*|#{2,6}|```)$/u;
+
+/** Whether a monitor turn answer is only an unfinished Markdown opener with no content behind it. */
+export const isUnfinishedMarkdownAnswer = (answer: string): boolean => UNFINISHED_MARKDOWN_ANSWER.test(answer.trim());
+
 /** Check errors in a row that tell the owner (once per streak; a good check ends the streak). */
 export const CHECK_ERROR_ALERT_STREAK = 3;
 

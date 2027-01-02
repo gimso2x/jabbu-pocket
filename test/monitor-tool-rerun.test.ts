@@ -8,6 +8,7 @@ import { recoverDispatched } from "../src/daemon/recovery";
 import { createLogger } from "../src/log";
 import { NO_ANSWER } from "../src/omp/answers";
 import { redact } from "../src/redact";
+import { isUnfinishedMarkdownAnswer } from "../src/store/monitor-settlement";
 import { FakeOmpDriver, type FakeOmpDriverOptions, FakeSessionStore } from "./helpers/fake-driver";
 import { type MonitorRig, makeMonitorRig } from "./helpers/monitor-rig";
 import { SendFaultDriver } from "./helpers/send-fault-driver";
@@ -287,5 +288,157 @@ describe("a monitor turn with an empty answer", () => {
 		const [event] = rig.store.monitors.listEvents({ monitorId: monitor.id });
 		expect(event?.stage).toBe(stage);
 		expect(event?.error).toBe("[turn failed] empty_answer");
+	});
+});
+
+describe("isUnfinishedMarkdownAnswer", () => {
+	test.each(["🔍 **", "**", "📊 ##", "\n```\n", "⚠️ **", "###", "######", "🔍 ```"])(
+		"marks %j as unfinished",
+		(answer) => {
+			expect(isUnfinishedMarkdownAnswer(answer)).toBe(true);
+		},
+	);
+
+	test.each([
+		"OK",
+		"42",
+		"½",
+		"½ **",
+		"No changes",
+		"変更なし",
+		"Готово",
+		"이상 없음",
+		"✅",
+		"🔍",
+		"👍🏽",
+		"#️⃣",
+		"—",
+		"...",
+		"{}",
+		":)",
+		"#",
+		"***",
+		"****",
+		"---",
+		"**Done**",
+		"C#",
+		"[SILENT]",
+		"NO_REPORT",
+		"🔍 **Report",
+		"🔍 **보고서",
+		"```ts",
+		"#######",
+		"````",
+		"",
+		"   ",
+	])("allows %j", (answer) => {
+		expect(isUnfinishedMarkdownAnswer(answer)).toBe(false);
+	});
+});
+
+describe("a monitor turn with an unfinished markdown answer", () => {
+	test("that used a tool is not run again and the owner is told", async () => {
+		const monitor = addMonitor();
+		schedule((options) => new FakeOmpDriver(options), {
+			toolCalls: [{ name: "bash", args: { command: "deploy.sh" } }],
+			respond: () => "🔍 **",
+		});
+
+		await runAll(true);
+
+		expect(prompts).toHaveLength(1);
+		const [event] = rig.store.monitors.listEvents({ monitorId: monitor.id });
+		expect(event?.stage).toBe("failed_no_retry");
+		expect(event?.error).toBe("[turn failed] unfinished_markdown");
+		const deliveries = rig.store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((d) => d.body);
+		expect(deliveries).toHaveLength(1);
+		expect(deliveries[0]).toContain("unfinished_markdown");
+		expect(deliveries[0]).not.toContain("🔍 **");
+	});
+
+	test("that used no tool is retried without delivering the stub", async () => {
+		const monitor = addMonitor();
+		schedule((options) => new FakeOmpDriver(options), { respond: () => "🔍 **" });
+
+		await runAll(true);
+
+		expect(prompts).toHaveLength(4);
+		const [event] = rig.store.monitors.listEvents({ monitorId: monitor.id });
+		expect(event?.stage).toBe("failed_no_retry");
+		expect(event?.error).toBe("[turn failed] unfinished_markdown");
+		const deliveries = rig.store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((d) => d.body);
+		expect(deliveries.some((body) => body.includes("🔍 **"))).toBe(false);
+	});
+
+	test.each([
+		["used a tool", true, "failed_no_retry"],
+		["used no tool", false, "failed"],
+	] as const)("recovered after a restart: a turn that %s ends as %s", async (_label, tool, stage) => {
+		const monitor = addMonitor();
+		const origin = monitorOrigin(monitor.id);
+		await rig.tick(); // dispatched; the rig's router sends nothing
+		const [row] = rig.store.listInbound({ originKey: origin });
+		const sessionDir = rig.store.getOrigin(origin)?.sessionDir ?? "";
+		sessions.open(sessionDir);
+		const entries = sessions.sessions.get(sessionDir)?.entries;
+		const say = (id: string, message: Record<string, unknown>) =>
+			entries?.push({ id, parentId: entries.at(-1)?.id ?? null, type: "message", message });
+		say("e3", { role: "user", content: [{ type: "text", text: row?.textRef }] });
+		if (tool) {
+			say("e4", {
+				role: "assistant",
+				content: [{ type: "toolCall", id: "tc1", name: "bash", arguments: {} }],
+				stopReason: "toolUse",
+			});
+			say("e5", { role: "toolResult", toolCallId: "tc1", content: [{ type: "text", text: "ok" }] });
+		}
+		say("e6", { role: "assistant", content: [{ type: "text", text: "📊 ##" }], stopReason: "stop" });
+		rig.store.markDispatched(row?.platformMessageId ?? "", { opRef: "op-1", entryCursor: "e2" });
+
+		const result = await recoverDispatched({
+			store: rig.store,
+			driverFactory: (_origin, dir) => new FakeOmpDriver({ sessionDir: dir, store: sessions }),
+			log: log(),
+		});
+
+		expect(result.answered).toBe(1);
+		const [event] = rig.store.monitors.listEvents({ monitorId: monitor.id });
+		expect(event?.stage).toBe(stage);
+		expect(event?.error).toBe("[turn failed] unfinished_markdown");
+	});
+
+	test.each(["OK", "✅", "🔍 **보고서**"])("delivers valid short reply %j normally", async (reply) => {
+		const monitor = addMonitor();
+		schedule((options) => new FakeOmpDriver(options), { respond: () => reply });
+
+		const settled = nextSettle();
+		await rig.tick();
+		await settled;
+
+		const [event] = rig.store.monitors.listEvents({ monitorId: monitor.id });
+		expect(event?.stage).toBe("authored");
+		const deliveries = rig.store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((d) => d.body);
+		expect(deliveries).toHaveLength(1);
+		expect(deliveries[0]).toContain(reply);
+	});
+
+	test("verbatim monitor delivers stdout matching an unfinished marker without failing", () => {
+		const monitor = rig.store.monitors.addMonitor({
+			name: `verbatim-${Date.now()}`,
+			trigger: { kind: "cron", schedule: "* * * * *", timezone: "UTC", command: ["echo", "hi"] },
+			instruction: "",
+			overlap: "queue",
+			enabled: true,
+			deliver: "verbatim",
+		});
+		const event = rig.store.monitors.admitManual(monitor.id, "🔍 **");
+		if (!event) throw new Error("admitManual returned no event");
+		expect(rig.store.monitors.markDispatched(event.eventId, "verbatim-op-1")).toBe(true);
+		expect(rig.store.deliverMonitorVerbatim(event.eventId, "verbatim-op-1", "🔍 **")).toBe(true);
+		const [updated] = rig.store.monitors.listEvents({ monitorId: monitor.id });
+		expect(updated?.stage).toBe("authored");
+		const deliveries = rig.store.listDeliveries({ originKey: monitorOrigin(monitor.id) }).map((d) => d.body);
+		expect(deliveries).toHaveLength(1);
+		expect(deliveries[0]).toContain("🔍 **");
 	});
 });

@@ -85,66 +85,91 @@ export function readReferencedFiles(
 	return out;
 }
 
-function packUnits(units: string[], maxBytes: number, prefix = ""): string[] {
+function* packUnits(units: Iterable<string>, maxBytes: number, prefix = ""): Generator<string> {
 	const budget = Math.max(512, maxBytes - byteLength(prefix));
-	const out: string[] = [];
 	let cur = "";
 	let curBytes = 0;
-	const flush = (): void => {
-		if (cur === "") return;
-		out.push(`${prefix}${cur}`);
-		cur = "";
-		curBytes = 0;
-	};
 	for (const unit of units) {
 		const ub = byteLength(unit);
 		if (ub > budget) {
-			flush();
+			if (cur !== "") {
+				yield `${prefix}${cur}`;
+				cur = "";
+				curBytes = 0;
+			}
 			let rest = unit;
 			while (rest !== "") {
 				const piece = clipUtf8(rest, budget);
 				if (piece === "") break;
-				out.push(`${prefix}${piece}`);
+				yield `${prefix}${piece}`;
 				rest = rest.slice(piece.length);
 			}
 			continue;
 		}
-		if (cur !== "" && curBytes + ub > budget) flush();
+		if (cur !== "" && curBytes + ub > budget) {
+			yield `${prefix}${cur}`;
+			cur = "";
+			curBytes = 0;
+		}
 		cur += unit;
 		curBytes += ub;
 	}
-	flush();
-	return out;
+	if (cur !== "") yield `${prefix}${cur}`;
+}
+
+function* linesOf(text: string): Generator<string> {
+	let pos = 0;
+	while (pos < text.length) {
+		const nl = text.indexOf("\n", pos);
+		if (nl === -1) {
+			yield text.slice(pos);
+			return;
+		}
+		yield text.slice(pos, nl + 1);
+		pos = nl + 1;
+	}
 }
 
 /** Splits `text` before `prefix` only at offset 0 or right after LF (never after bare `\r`, `\u2028`, or `\u2029`). */
-function splitAtLfPrefix(text: string, prefix: string): string[] {
+function* splitAtLfPrefix(text: string, prefix: string): Generator<string> {
+	if (text === "") return;
 	const needle = `\n${prefix}`;
-	const starts: number[] = [];
+	let start = 0;
 	for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + 1)) {
-		starts.push(at + 1);
+		const next = at + 1;
+		if (next > start) yield text.slice(start, next);
+		start = next;
 	}
-	if (starts.length === 0) return text === "" ? [] : [text];
-	const parts: string[] = [];
-	if (starts[0] !== 0) parts.push(text.slice(0, starts[0]));
-	for (let i = 0; i < starts.length; i++) {
-		parts.push(text.slice(starts[i], starts[i + 1]));
-	}
-	return parts;
+	if (start < text.length) yield text.slice(start);
 }
 
-function splitDiffSection(section: string, maxBytes: number): string[] {
-	if (byteLength(section) <= maxBytes) return [section];
+function* splitDiffSection(section: string, maxBytes: number): Generator<string> {
+	if (section.length <= maxBytes && byteLength(section) <= maxBytes) {
+		yield section;
+		return;
+	}
 	const hunks = splitAtLfPrefix(section, "@@ ");
-	const header = hunks[0] ?? "";
-	if (hunks.length <= 1 || byteLength(header) >= maxBytes - 512) return packUnits(section.split(/(?<=\n)/), maxBytes);
-	return hunks
-		.slice(1)
-		.flatMap((h) =>
-			byteLength(header) + byteLength(h) > maxBytes
-				? packUnits(h.split(/(?<=\n)/), maxBytes, header)
-				: [`${header}${h}`],
-		);
+	const first = hunks.next();
+	if (first.done) return;
+	const header = first.value;
+	const second = hunks.next();
+	if (second.done || byteLength(header) >= maxBytes - 512) {
+		yield* packUnits(linesOf(section), maxBytes);
+		return;
+	}
+	const headerBytes = byteLength(header);
+	const emitHunk = function* (hunk: string): Generator<string> {
+		if (headerBytes + byteLength(hunk) > maxBytes) yield* packUnits(linesOf(hunk), maxBytes, header);
+		else yield `${header}${hunk}`;
+	};
+	yield* emitHunk(second.value);
+	for (const hunk of hunks) yield* emitHunk(hunk);
+}
+
+function* materialUnits(material: string, maxBytes: number): Generator<string> {
+	for (const section of splitAtLfPrefix(material, "diff --git ")) {
+		yield* splitDiffSection(section, maxBytes);
+	}
 }
 
 /** 자료를 `diff --git` → `@@` 헝크 → 줄 경계 순으로 `maxBytes` 이하 조각으로 나눈다. */
@@ -153,14 +178,13 @@ export function splitMaterialChunks(
 	maxBytes = NO_TOOL_CHUNK_BYTES,
 	maxChunks = NO_TOOL_MAX_CHUNKS,
 ): { chunks: string[]; truncated: boolean } {
-	if (byteLength(material) <= maxBytes) return { chunks: [material], truncated: false };
-	const atomic = splitAtLfPrefix(material, "diff --git ")
-		.filter(Boolean)
-		.flatMap((s) => splitDiffSection(s, maxBytes));
-	const chunks = packUnits(atomic, maxBytes);
-	return chunks.length <= maxChunks
-		? { chunks, truncated: false }
-		: { chunks: chunks.slice(0, maxChunks), truncated: true };
+	if (material.length <= maxBytes && byteLength(material) <= maxBytes) return { chunks: [material], truncated: false };
+	const chunks: string[] = [];
+	for (const chunk of packUnits(materialUnits(material, maxBytes), maxBytes)) {
+		if (chunks.length >= maxChunks) return { chunks, truncated: true };
+		chunks.push(chunk);
+	}
+	return { chunks, truncated: false };
 }
 
 export interface NoToolCallInput {

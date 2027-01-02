@@ -105,12 +105,25 @@ export function failedNotice(reason: string, peer?: TurnPeer, source?: ThreadSou
 	return source === undefined ? notice : renderMentions(notice, source);
 }
 
+function toolStateTag(state: TurnProgress["recentTools"][number]["state"]): string {
+	if (state === "error") return " (실패)";
+	if (state === "running") return " (실행 중 중단·결과 불명)";
+	return "";
+}
+
 /** The progress line of a failed turn: tools it ran, the last one, and its to-do count (masked when posted). */
 function progressLine(progress: TurnProgress): string {
 	const last = progress.recentTools.at(-1);
-	const tail = last === undefined ? "" : ` · 마지막: ${last.text}${last.state === "error" ? " (실패)" : ""}`;
+	const otherRunning = progress.recentTools.slice(0, -1).filter((tool) => tool.state === "running").length;
+	const tail = last === undefined ? "" : ` · 마지막: ${last.text}${toolStateTag(last.state)}`;
+	const runningExtra =
+		otherRunning === 0
+			? ""
+			: last?.state === "running"
+				? ` · 외 실행 중 중단 ${otherRunning}건`
+				: ` · 실행 중 중단 ${otherRunning}건(결과 불명)`;
 	const todo = progress.todo === undefined ? "" : ` · 할 일 ${progress.todo.done}/${progress.todo.total}`;
-	return cutCodePointSafe(`지금까지 도구 ${progress.tools}회${tail}${todo}`, 300);
+	return cutCodePointSafe(`지금까지 도구 ${progress.tools}회${tail}${runningExtra}${todo}`, 300);
 }
 
 /**

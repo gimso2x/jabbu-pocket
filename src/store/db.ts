@@ -61,6 +61,7 @@ import {
 import {
 	CHECK_ERROR_ALERT_STREAK,
 	type CheckErrorAlert,
+	isUnfinishedMarkdownAnswer,
 	type MonitorChannels,
 	type MonitorSettlement,
 	withoutMarkerLines,
@@ -1125,9 +1126,15 @@ export class Store {
 			const text = input.parts.join("\n");
 			const delivered: DeliveryRow[] = [];
 			for (const [part, eventId] of eventIds.entries()) {
-				if (text.trim() === EMPTY_ANSWER) {
+				const unusableReason =
+					text.trim() === EMPTY_ANSWER
+						? "empty_answer"
+						: isUnfinishedMarkdownAnswer(text)
+							? "unfinished_markdown"
+							: undefined;
+				if (unusableReason !== undefined) {
 					const options = input.toolsMayHaveRun ? { toolsMayHaveRun: true } : {};
-					this.failMonitorEvent(eventId, "[turn failed] empty_answer", options);
+					this.failMonitorEvent(eventId, `[turn failed] ${unusableReason}`, options);
 					continue;
 				}
 				const settled = this.settlement.settleAnswered(eventId, text);
@@ -1548,6 +1555,7 @@ export class Store {
 
 	/** Inflight rows left by a dead process back to pending, for re-delivery: the boot recovery, and the daemon sweep. */
 	recoverInflight(): number {
+		if (!this.deliveries.has({ state: "inflight" })) return 0;
 		const again = { state: "pending", redelivered: true, nextAt: this.clock.now() } as const;
 		return this.deliveries.update({ state: "inflight" }, again);
 	}

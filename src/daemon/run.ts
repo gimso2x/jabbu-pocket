@@ -38,6 +38,7 @@ import { createResilientLogSink } from "./log-sink";
 import { OMP_VERSION_LINE, recordedOmpVersion } from "./omp-boot";
 import { OmpNotices } from "./omp-notices";
 import { ompStartRecipe } from "./omp-runtime";
+import { preloadDaemonModules } from "./preload-modules";
 import { shutdownTimeoutMs, testFatal, testStartDelayMs, testStartGate, testStartStall } from "./run-test-hooks";
 import { getRuntime } from "./runtime";
 import { createShutdown, stopBounded } from "./shutdown";
@@ -212,15 +213,22 @@ export async function runDaemon(
 		configWatch?.stop();
 		return daemon.stop();
 	};
-	const shutdown = createShutdown({ stop: stopAll, log, env, exited });
+	const shutdown = createShutdown({
+		stop: stopAll,
+		log,
+		env,
+		exited,
+		pending: () => daemon.pendingShutdown(),
+	});
 	const hostLoad = testHostLoad(env);
 	const statfs = testStatfs(env);
 	const agentRuntime = getRuntime(config.agent);
 	// Read before the boot check below overwrites the record.
 	const previousOmp = agentRuntime.kind === "omp" ? recordedOmpVersion(config.homeDir) : undefined;
 	const ompVersion = await agentRuntime.readBootVersion(config, log);
+	const modules = preloadDaemonModules(join(import.meta.dir, ".."));
 	const runtime = await bootRuntime({ omp: ompVersion, sourceDir: join(import.meta.dir, "..", ".."), log });
-	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source });
+	log.info("runtime_booted", { omp: runtime.omp, source: runtime.source, modules });
 	const agyPool =
 		config.agent === "agy"
 			? new AgyAccountPool({
@@ -330,7 +338,12 @@ export async function runDaemon(
 			log.error("daemon_start_failed", { ...errorFields(error) });
 		}
 		// Bounded like the signal path's stop: a hung stop must not wedge the process with the lock held; the watchdog stays alive until it settles.
-		await stopBounded(() => daemon.stop(), shutdownTimeoutMs(env, 60_000), log);
+		await stopBounded(
+			() => daemon.stop(),
+			shutdownTimeoutMs(env, 60_000),
+			log,
+			() => daemon.pendingShutdown(),
+		);
 		watchdog.stop();
 		log.stop();
 		lock.release();

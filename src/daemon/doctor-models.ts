@@ -31,8 +31,9 @@ function addModelRef(refs: Map<string, string[]>, model: string | undefined, fie
 /**
  * `omp models --json` 목록과 대조할 설정 모델 참조를 `모델 ID → 참조 필드[]`로 모은다.
  * 최상위 `config.model`(`agent !== "agy"`)은 `omp-runtime.ts`가 이미 `ok/fail omp model:`로 검증하므로 제외한다.
+ * `modelRoles.judge`는 채팅 목록에 없는 판정 전용 모델일 수 있어 `checkOmpJudgeModel`이 따로 본다.
  */
-export function collectOmpConfigModels(config: ModelConfigSlice, judgeModel?: string): Map<string, string[]> {
+export function collectOmpConfigModels(config: ModelConfigSlice): Map<string, string[]> {
 	const refs = new Map<string, string[]>();
 	for (const [tier, model] of Object.entries(config.lanes?.models ?? {})) {
 		if (typeof model === "string") addModelRef(refs, model, `lanes.models.${tier}`);
@@ -57,9 +58,6 @@ export function collectOmpConfigModels(config: ModelConfigSlice, judgeModel?: st
 	if (config.agent === "agy" && config.model !== undefined && !isAgyModelRef(config.model)) {
 		addModelRef(refs, config.model, "model");
 	}
-	if (judgeModel !== undefined && judgeModel.trim() !== "") {
-		addModelRef(refs, judgeModel.trim(), "modelRoles.judge");
-	}
 	return refs;
 }
 
@@ -72,19 +70,38 @@ function isOmpModelListed(model: string, listed: ReadonlySet<string>): boolean {
 }
 
 /** `omp models --json` 결과에 없는 설정 모델 참조를 `warn config model:`로 알린다. */
-export function checkOmpConfigModels(
-	config: ModelConfigSlice,
-	listed: readonly string[],
-	warn: DoctorWarnFn,
-	judgeModel?: string,
-): void {
+export function checkOmpConfigModels(config: ModelConfigSlice, listed: readonly string[], warn: DoctorWarnFn): void {
 	if (listed.length === 0) return;
 	const listedSet = new Set(listed);
-	for (const [model, fields] of collectOmpConfigModels(config, judgeModel)) {
+	for (const [model, fields] of collectOmpConfigModels(config)) {
 		if (!isOmpModelListed(model, listedSet)) {
 			warn("config model", `${model} is not among the ${listed.length} models omp lists (check ${fields.join(", ")})`);
 		}
 	}
+}
+
+/**
+ * `modelRoles.judge`가 omp에 실제로 있는지 본다. 판정 역할에는 채팅 모델도 판정 전용 모델도 올 수 있는데, 판정 전용
+ * 모델은 기본 `omp models --json`에 나오지 않는다. 그래서 채팅 목록에 없을 때만 판정 목록을 더 읽는다.
+ */
+export async function checkOmpJudgeModel(
+	judgeModel: string,
+	chatModels: readonly string[],
+	listJudgeModels: () => Promise<string[] | string>,
+	warn: DoctorWarnFn,
+): Promise<void> {
+	const model = judgeModel.trim();
+	if (isOmpModelListed(model, new Set(chatModels))) return;
+	const judgeModels = await listJudgeModels();
+	if (typeof judgeModels === "string") {
+		warn("config model", `${model} 확인 불가 (judge models: ${judgeModels}) (check modelRoles.judge)`);
+		return;
+	}
+	if (isOmpModelListed(model, new Set(judgeModels))) return;
+	warn(
+		"config model",
+		`${model} is not among the ${chatModels.length} chat or ${judgeModels.length} judge models omp lists (check modelRoles.judge)`,
+	);
 }
 
 /** `agy models` 출력의 첫 컬럼(모델 ID) 목록을 읽는다. 실패하면 원인 문자열을 돌려준다. */

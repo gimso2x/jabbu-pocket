@@ -117,6 +117,7 @@ import {
 	workLeftOf,
 } from "./mailbox-stop";
 import {
+	foreignThreadRootBlock,
 	OWN_ANSWER_LINE,
 	ownerThreadRootBlock,
 	peerThreadContextBlock,
@@ -774,8 +775,12 @@ export class OriginMailbox {
 		});
 	}
 
-	/** The session was compacted: earlier recall blocks may be shown again and the last call's size says nothing now. */
+	/**
+	 * The session was compacted: earlier recall blocks may be shown again, the last call's size says nothing now, and
+	 * files read before it have to be read again (no repeat loop).
+	 */
 	#markCompacted(): void {
+		this.#turn?.stuck.compacted();
 		this.#cache.markCompacted();
 		this.#compactedBaseline = this.#cache.baseline;
 		this.#seenRecallBlocks.clear();
@@ -1559,7 +1564,7 @@ export class OriginMailbox {
 	/**
 	 * Platform-side thread context of a turn, read through `threadSource`: for a peer bot's request the root plus
 	 * what followed this bot's last post; for the owner's first reply in a thread (no earlier inbound row of the
-	 * thread, in any origin) the root when it is this bot's own post. A platform failure or a read slower than
+	 * thread, in any origin) the root, this bot's own post or someone else's. A platform failure or a read slower than
 	 * `THREAD_CONTEXT_TIMEOUT_MS` is logged and the turn goes on without context.
 	 */
 	async #threadContext(row: InboundRow): Promise<string | null> {
@@ -1587,9 +1592,10 @@ export class OriginMailbox {
 				return peerThreadContextBlock(messages, self, currentTs, row.threadRef);
 			}
 			const root = messages[0];
-			return root === undefined || root.ts !== ref.threadTs || root.user !== self
-				? null
-				: ownerThreadRootBlock(root, row.threadRef);
+			if (root === undefined || root.ts !== ref.threadTs) return null;
+			return root.user === self
+				? ownerThreadRootBlock(root, row.threadRef)
+				: foreignThreadRootBlock(root, self, row.threadRef, log);
 		} catch (error) {
 			log.warn("thread_context_failed", { origin: originKey, thread: row.threadRef, error: String(error) });
 			return null;

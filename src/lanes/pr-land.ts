@@ -470,7 +470,7 @@ async function finish(run: PrRun): Promise<void> {
 	const { input, deps, state } = run;
 	const { beforeCleanup, archiveProgress } = deps;
 	const request = { ...input, sha: String(state.pushedSha), push: false };
-	const hooks = { beforeCleanup, preserveEvidence: beforeCleanup, archiveProgress };
+	const hooks = { beforeCleanup, preserveEvidence: async () => void (await beforeCleanup?.()), archiveProgress };
 	const left = await cleanUp(deps.git, request, deps, hooks);
 	const cleanup = [state.syncNote, left].filter((part) => part !== undefined).join(" · ");
 	throw new Stop({
