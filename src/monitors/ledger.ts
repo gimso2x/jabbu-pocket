@@ -4,7 +4,7 @@ import { type CronSchedule, parseCron } from "../cron";
 import { JumpGuardedClock } from "../ops/heartbeat-clock";
 import { redact } from "../redact";
 import { prepareOwnerOnlySqlite } from "../sqlite-mode";
-import { addMissingColumns } from "../store/db-sending";
+import { addMissingColumns, hasMissingColumns } from "../store/db-sending";
 import { countIncident, resolveIncidents } from "../store/incidents";
 import {
 	CHECK_ERROR_ALERT_STREAK,
@@ -227,6 +227,11 @@ CREATE TABLE IF NOT EXISTS monitor_incidents (
  * edge triggering start with no observation (null), and monitors that predate verbatim delivery keep running turns. */
 export function migrateMonitorSchema(db: Database): void {
 	db.run(MONITOR_SCHEMA);
+	if (
+		!hasMissingColumns(db, "monitors", MONITORS.declared) &&
+		!hasMissingColumns(db, "monitor_events", EVENTS.declared)
+	)
+		return;
 	// BEGIN IMMEDIATE, then re-read the columns inside it: two openers on an unmigrated ledger used to race their
 	// ADD COLUMNs (`duplicate column name`); now the second waits on the write lock and re-reads, so its adds are no-ops.
 	db.transaction(() => {
