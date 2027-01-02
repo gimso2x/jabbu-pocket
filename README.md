@@ -87,7 +87,7 @@ loginctl enable-linger "$USER"   # (선택) 로그아웃·재부팅 뒤에도 �
 - `omp models` 줄이 `available=0`이면 봇 계정에서 `omp login`을 다시 합니다.
 - 시간대는 서버를 따르며 바꾸려면 `config.json`에 `"timezone": "Asia/Seoul"`을 넣고 재시작합니다. 설정 키 전체는 [설정 파일](docs/install.md#5-설정-파일-jabbuconfigjson).
 
-봇에게 DM을 보내 👀와 답이 오면 끝입니다.
+봇에게 DM을 보내 👀와 답이 오면 끝입니다. 새로 설치한 봇은 첫 대화에서 내 자료를 읽어도 되는지 버튼으로 묻고, 거절하면 아무것도 읽지 않습니다([첫 실행 온보딩](docs/usage.md#첫-실행-온보딩)).
 
 ### 업데이트
 
@@ -102,12 +102,12 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 ## 핵심 기능
 
 - **[스레드마다 독립 세션](docs/usage.md#대화)**: DM·채널·스레드마다 별도 omp 세션. 끼워 넣기, `!followup`, 첨부, 모델 전환.
-- **[승인 게이트](docs/usage.md#승인)·[질문 카드](docs/usage.md#질문-카드)**: 되돌리기 어려운 일(삭제·강제 push·키 변경·공개 게시) 앞에서만 버튼 카드, 시간 초과·중복 클릭은 거부·만료.
-- **[작업 위임](docs/delegation.md#작업-위임)·[작업 레인](docs/delegation.md#작업-레인)**: 긴 일과 여러 단계 구현을 `작업: <제목> @<경로>` 레인(기본 동시 4개, `lanes.maxConcurrent`)으로 떼어 맡기고, 수락기준과 커밋·테스트 증거로 완료를 판정합니다. `jabbu_dispatch`는 한 번에 끝나는 일과 원격 호스트 worker용입니다.
+- **[승인 게이트](docs/usage.md#승인)·[질문 카드](docs/usage.md#질문-카드)**: 되돌리기 어려운 일(삭제·강제 push·키 변경·공개 게시) 앞에서만 버튼 카드, 시간 초과·중복 클릭은 거부·만료. 위험한 명령이 든 위임도 승인 카드를 거칩니다.
+- **[작업 위임](docs/delegation.md#작업-위임)·[작업 레인](docs/delegation.md#작업-레인)**: 긴 일과 여러 단계 구현을 `작업: <제목> @<경로>` 레인(기본 동시 4개, `lanes.maxConcurrent`)으로 떼어 맡기고, 수락기준과 커밋·테스트 증거로 완료를 판정합니다. 테스트를 건너뛰거나 가드를 지운 완료는 오너 승인 카드를 거칩니다. `jabbu_dispatch`는 한 번에 끝나는 일과 원격 호스트 worker용입니다.
 - **[피어 봇](docs/usage.md#피어-봇)**: 다른 공급자 모델의 두 번째 봇과 같은 스레드에서 교차 검토.
 - **[모니터](docs/monitors.md#모니터)·[자가진단](docs/monitors.md#건강-게이트와-자가-보고)**: cron·지정 시각·스크립트 조건으로 에이전트를 깨우고, 21개 건강 게이트(설정에 따라 일부만 켜짐)를 5분마다 판정해 문제·회복을 알립니다.
 - **[잃지 않는 장부](docs/operations.md#재시작과-drain)**: 모든 수신·전달을 SQLite에 기록해 꺼진 동안의 메시지를 다시 읽고 재시작 때 진행 중인 턴을 기다립니다. **[백업](docs/operations.md#백업)**은 매일 DB 스냅샷과 세션·설정 번들, `jb restore`로 복구.
-- **[현황판](docs/dashboard.md#현황판)**: 루프백에서만 열리는 읽기 전용 한 페이지 화면과 JSON API(없어도 Discord·CLI로 모든 핵심 기능이 동작). **[보안](docs/operations.md#보안-메모)**: 오너 외 입력 무시, 비밀 마스킹, 비밀 경로 업로드 차단, 킬스위치 `jb freeze`.
+- **[현황판](docs/dashboard.md#현황판)**: 루프백에서만 열리는 읽기 전용 한 페이지 화면과 JSON API(없어도 Discord·CLI로 모든 핵심 기능이 동작). **[보안](docs/operations.md#보안-메모)**: 오너 외 입력 무시(등록한 피어 봇은 예외), 비밀 마스킹, 채팅에 남기지 않는 비밀 입력 `!secret`, 비밀 경로 업로드 차단, 킬스위치 `jb freeze`.
 - **선택**(설정 키를 넣어야 켜짐, [설정 파일](docs/install.md#5-설정-파일-jabbuconfigjson)): [자동 머지](docs/delegation.md#레인-자동-머지) `taskAutoLand`, agy 대화 `agent`([차이](docs/usage.md#대화-에이전트-고르기)), `costCap`, 원격 실행 `dispatchHosts`·`dispatchPool`, `!council <질문>`(`council`), `morningBrief`, `wikiNotes`.
 
 ## 작동 방식
@@ -122,7 +122,7 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 
 ## 통제권은 사용자에게 있습니다
 
-오너의 Discord 사용자 ID로 온 메시지만 처리하고, 설치만으로는 아무것도 켜지지 않습니다(서비스 등록, 자동 머지·모니터·현황판·오프사이트 백업은 각각 설정). 토큰·비밀 값은 로그·답변·카드·현황판에서 가리고 하위 프로세스 환경에서 걷어 내며, 밖으로 나가는 것은 오너가 고른 모델 공급자 호출과 켠 경우의 Discord·위키·메모리 임베딩 서버뿐이고 텔레메트리는 없습니다.
+오너의 Discord 사용자 ID로 온 메시지만 처리하고(등록한 피어 봇의 채널 멘션은 받되 오너 권한은 없음), 설치만으로는 아무것도 켜지지 않습니다(서비스 등록, 자동 머지·모니터·현황판·오프사이트 백업은 각각 설정). 토큰·비밀 값은 로그·답변·카드·현황판에서 가리고 하위 프로세스 환경에서 걷어 내며, 밖으로 나가는 것은 오너가 고른 모델 공급자 호출과 켠 경우의 Discord·위키·메모리 임베딩 서버뿐이고 텔레메트리는 없습니다.
 
 ## 명령 한눈에
 
@@ -134,6 +134,7 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 | `!status` | 컨텍스트·장부·게이트 요약 |
 | `!new` | 새 대화 시작 |
 | `!queue` · `!stop` | 대기열 보기, 진행 중인 턴과 대기 메시지 멈춤(세션 유지). 일반 대화에서 턴이 도는 중 메시지 전체가 `멈춰`·`그만`·`중지`·`중단`·`stop`이면 `!stop`과 같게 처리 |
+| `!secret <이름>` | 토큰·API 키를 Discord 비공개 입력창으로 받아 서버의 비밀 폴더에 저장(채팅·로그에 값이 남지 않음). 인증번호가 필요하면 봇이 입력창 카드를 직접 띄움 |
 | `!restart` | 모델 턴 없이 데몬 재시작 |
 | `작업: <제목> @<경로>` | 작업 레인 열기 |
 | `멈춰` · `계속` | 작업 레인 스레드의 일을 멈추거나 재개 |
@@ -145,7 +146,7 @@ jb update --no-restart     # 재시작 없이 코드·의존성만
 [사용 설명서](docs/guide.md)가 주제별 목차입니다: [설치](docs/install.md)·[Discord 봇 만들기](docs/discord.md)·[사용](docs/usage.md)·[위임](docs/delegation.md)·[모니터](docs/monitors.md)·[운영](docs/operations.md)·[현황판](docs/dashboard.md).
 설계는 [설계 코어](docs/architecture.md)·[화면 기능 지도](docs/feature-map.md)·[성능 측정](docs/measurements.md)·[변경 기록](CHANGELOG.md), 보안은 [보안 메모](docs/operations.md#보안-메모)·[취약점 보고](SECURITY.md), 기여는 [CONTRIBUTING.md](CONTRIBUTING.md).
 
-설계와 운영 방식은 omp-superagent(워크플로·워커 운용), Cataly(릴리즈 설치본·쿼터 페이싱·재시작 점검), Gajaeway(단일 게이트웨이 대화·워커 조율)에서 아이디어를 얻었습니다.
+설계와 운영 방식은 omp-superagent(워크플로·워커 운용), Cataly(릴리즈 설치본·재시작 점검), Gajaeway(단일 게이트웨이 대화·워커 조율)에서 아이디어를 얻었습니다.
 
 ## 라이선스
 
