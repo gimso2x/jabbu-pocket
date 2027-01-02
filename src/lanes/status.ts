@@ -33,7 +33,6 @@ const COMMAND_ANSWERS: Record<CommandKind | "removed", boolean | RegExp> = {
 	queue: /^retry\s+\d+$/,
 	council: false,
 	repair: false,
-	secret: false,
 	preset: false,
 	restart: false,
 	help: false,

@@ -194,8 +194,6 @@ export interface MailboxDeps {
 	councilProvider?: (originKey: string, threadRef: string, question: string) => Promise<string>;
 	/** `!repair [초점]` answer: starts one bounded diagnosis in an isolated stock OMP session and says so; absent = not wired. */
 	repairProvider?: (originKey: string, threadRef: string, focus: string, opRef: string) => Promise<string>;
-	/** `!secret`: opens a one-shot secret input modal (`test` or a file name under `<homeDir>/secrets`). */
-	secretProvider?: (originKey: string, threadRef: string, arg: string) => Promise<string>;
 	/** When the platform says an inbound message was sent (epoch ms); undefined = unknown, and `!stop` then acts as read. */
 	sentAt?: (platformMessageId: string) => number | undefined;
 	/** Whether `peerUserId` is still an allowed peer bot; absent = every recorded peer is allowed. Read at dispatch time. */
@@ -301,7 +299,7 @@ export interface OpenDialogs {
 	open(originKey: string, opRef?: string): number;
 	/** Gives the owner's text to the origin's one open dialog (scoped to `opRef` when given): true once read; false if not exactly one was open or it closed first (normal path then). */
 	answer(originKey: string, text: string, opRef?: string): Promise<boolean>;
-	/** Synchronously withdraws every pending approval, choice card, secret dialog and held input owned by `(originKey, opRef)`. */
+	/** Synchronously withdraws every pending approval, choice card and held input owned by `(originKey, opRef)`. */
 	withdraw?(originKey: string, opRef: string, reason: string): number;
 	/** A plain message arrived while 2+ dialogs wait: tell the owner where to answer (never awaits the platform). */
 	ambiguous(info: { originKey: string; threadRef: string }): void;

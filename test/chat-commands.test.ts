@@ -31,7 +31,6 @@ describe("chat-commands", () => {
 	let driverOptions: FakeOmpDriverOptions;
 	let sessionStore: FakeSessionStore;
 	let idleStopMs: number | undefined;
-	let secretProvider: ((originKey: string, threadRef: string, arg: string) => Promise<string>) | undefined;
 	let router: OriginRouter;
 
 	const clock = { now: () => now };
@@ -45,7 +44,6 @@ describe("chat-commands", () => {
 			log: createLogger({ sink: () => undefined, clock, redact }),
 			statusProvider: () => "status",
 			...(idleStopMs === undefined ? {} : { idleStopMs }),
-			...(secretProvider === undefined ? {} : { secretProvider }),
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ ...driverOptions, sessionDir, store: sessionStore });
 				drivers.push(driver);
@@ -63,7 +61,6 @@ describe("chat-commands", () => {
 		driverOptions = {};
 		sessionStore = new FakeSessionStore();
 		idleStopMs = undefined;
-		secretProvider = undefined;
 		router = makeRouter();
 	});
 
@@ -175,7 +172,7 @@ describe("chat-commands", () => {
 	});
 
 	describe("commands removed after they had been in use", () => {
-		const removed = ["distill", "handoff", "usage", "usage-reset", "thinking", "fast"];
+		const removed = ["distill", "handoff", "usage", "usage-reset", "thinking", "fast", "secret"];
 		const forms = removed.flatMap((name) =>
 			[`!${name}`, `/${name}-jabbu`].flatMap((word) => [word, `${word} high 지금`]),
 		);
@@ -541,43 +538,6 @@ describe("chat-commands", () => {
 			expect(await send("!queue 지워줘")).toContain("사용법");
 			expect(await send("!queue")).toContain("drop <번호>");
 			expect(store.listInbound({ originKey: ORIGIN, state: "pending" })).toHaveLength(1);
-		});
-	});
-
-	describe("secret", () => {
-		test("!secret, !secret test and /secret-jabbu parse with their argument", () => {
-			expect(parseCommand("!secret")).toEqual({ kind: "secret", arg: "" });
-			expect(parseCommand("!secret test")).toEqual({ kind: "secret", arg: "test" });
-			expect(parseCommand("  !secret  api-key ")).toEqual({ kind: "secret", arg: "api-key" });
-			expect(parseCommand("/secret-jabbu")).toEqual({ kind: "secret", arg: "" });
-			expect(parseCommand("/secret-jabbu test")).toEqual({ kind: "secret", arg: "test" });
-			expect(parseCommand("비밀 !secret")).toBeUndefined();
-		});
-
-		test("the provider gets the origin, thread and argument and its string is the reply", async () => {
-			await router.close();
-			const asked: Array<[string, string, string]> = [];
-			secretProvider = async (originKey, threadRef, arg) => {
-				asked.push([originKey, threadRef, arg]);
-				return `카드 ${arg}`;
-			};
-			router = makeRouter();
-			const record = msg("!secret test");
-			await router.route(record);
-			expect(replyIn(record.threadRef)).toBe("카드 test");
-			expect(asked).toEqual([[ORIGIN, record.threadRef, "test"]]);
-			const bare = msg("/secret-jabbu");
-			await router.route(bare);
-			expect(replyIn(bare.threadRef)).toBe("카드 ");
-			expect(asked[1]).toEqual([ORIGIN, bare.threadRef, ""]);
-		});
-
-		test("without a provider it says secret input is not wired", async () => {
-			expect(await send("!secret test")).toBe("비밀 입력이 연결되지 않았습니다");
-		});
-
-		test("!help lists !secret", async () => {
-			expect(await send("!help")).toContain("!secret");
 		});
 	});
 });

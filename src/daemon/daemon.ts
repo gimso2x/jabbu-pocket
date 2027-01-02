@@ -70,7 +70,6 @@ import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import type * as DaemonReviewModule from "./daemon-review";
-import type { SecretService } from "./daemon-secret";
 import { DaemonInbound } from "./daemon-sink";
 import { DaemonStore, peerCallPolicyOf } from "./daemon-store";
 import { GateSweep, PendingDispatchSweep } from "./daemon-sweeps";
@@ -165,7 +164,6 @@ export class Daemon {
 	}
 	#council: CouncilService | undefined;
 	#repair: RepairService | undefined;
-	#secret: SecretService | undefined;
 	readonly #gates: GateSweep;
 	/** Open gates of the last gate evaluation, reused by `status` (`GateSummaryCache`); the sweep records every judgement. */
 	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
@@ -478,10 +476,6 @@ export class Daemon {
 				const st = () => renderStatusText(this.status());
 				if (!this.#repair) this.#repair = require("./daemon-repair").createRepairService(this.#ctx, st);
 				return (this.#repair as RepairService).request(o, t, f, r);
-			},
-			secretProvider: (o, t, a) => {
-				if (!this.#secret) this.#secret = require("./daemon-secret").createSecretService(this.#ctx);
-				return (this.#secret as SecretService).request(o, t, a);
 			},
 			// Discord channels only (DMs, lanes and monitors have no cached place): the port's cache, no call.
 			conversationContext: (originKey) => {
@@ -1062,7 +1056,6 @@ export class Daemon {
 			this.#review.stop();
 			this.#council?.stop();
 			this.#repair?.stop();
-			this.#secret?.stop();
 			this.#router?.stopDispatching();
 			this.#monitors?.stop(); // before any await: an in-flight sweep must not start a new cron command
 			this.#stopPromise = this.#shutdown();
@@ -1116,11 +1109,6 @@ export class Daemon {
 			runSync(() => this.#heartbeat?.stop());
 			this.#heartbeat = undefined;
 			runSync(() => installProcessAudit(undefined));
-			runSync(() => this.#secret?.stop());
-			if (this.#secret !== undefined)
-				await step("secret.idle", () =>
-					this.#boundedIdle(this.#secret?.idle() ?? Promise.resolve(), "stop_secret_timeout"),
-				);
 			await settleAll(
 				[...this.#adapters.entries()].map(([name, adapter]) => [`adapter.${name}.stop`, () => adapter.stop()] as const),
 			);

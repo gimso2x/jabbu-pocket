@@ -154,22 +154,7 @@ function hostToolSet(ctx: DaemonContext, originKey: string, peerTouched: boolean
 				return [...start, ...monitorTools, ...boardTools, ...buildPresetTool(ctx, originKey)];
 			})();
 	const baseTools = peerTouched || otherPlatform ? base : [...base, ...extra, ...buildOpenThreadTool(ctx, originKey)];
-	// The secret modal is offered to a clean Discord conversation and Discord work lanes alike (never the reduced set).
-	const isDiscord =
-		chatOrigin?.platform === "discord" || (lane !== undefined && platformOfThreadRef(lane.threadRef) === "discord");
-	const secretTools: HostToolDef[] =
-		!peerTouched && isDiscord && channel !== undefined
-			? [
-					lazy<typeof import("./daemon-secret-tool")>("./daemon-secret-tool").buildSecretTool(
-						ctx,
-						originKey,
-						channel,
-						() => uploadThreadTs(ctx, originKey, lane?.threadRef),
-						turnOpRef,
-					),
-				]
-			: [];
-	return withOnboarding(ctx, originKey, peerTouched, [...baseTools, ...secretTools]);
+	return withOnboarding(ctx, originKey, peerTouched, baseTools);
 }
 
 /** Dialogs (select/confirm/input/editor/ask) as thread cards; `flush` runs first up to `DIALOG_FLUSH_MS`. */
