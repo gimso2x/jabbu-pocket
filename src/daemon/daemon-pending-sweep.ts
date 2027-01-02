@@ -64,9 +64,8 @@ export class PendingDispatchSweep {
 		if (!frozen) this.frozenHeldOrigins.clear();
 		for (const originKey of new Set(stale.map((row) => row.originKey))) {
 			if (router.mailbox(originKey).state.busy) continue;
-			// A paused lane (or one held for quota recovery) holds its rows on purpose.
-			const lanePaused = store.getLaneByOrigin(originKey)?.status === "paused";
-			if (lanePaused || this.#ctx.isQuotaHeld?.(originKey) === true) continue;
+			// A paused lane holds its rows on purpose.
+			if (store.getLaneByOrigin(originKey)?.status === "paused") continue;
 			const previous = this.#pendingRetries.get(originKey);
 			if (previous !== undefined && mono - previous.at < interval) continue;
 			const rows = stale.filter((row) => row.originKey === originKey);

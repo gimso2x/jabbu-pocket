@@ -5,7 +5,7 @@ import type { DaemonContext } from "./daemon-context";
 /**
  * 유휴 Discord 스레드 자동 보관 스윕(`channels.discord.idleThreadArchive`). 보관만 하고 잠그거나 지우지 않는다.
  *
- * `ask` 카드·비밀 모달은 따로 보지 않는다: 둘 다 턴이 도는 동안에만 기다리므로 보호 (a)(대기·진행 중 inbound, mailbox busy)가
+ * `ask` 카드는 따로 보지 않는다: 턴이 도는 동안에만 기다리므로 보호 (a)(대기·진행 중 inbound, mailbox busy)가
  * 덮고, 카드를 올리는 일 자체가 새 메시지라 활동 시각을 갱신한다.
  * 수명 상한은 두지 않는다: 멈춘 행이 보호를 계속 유지해도 최악은 Discord의 24시간 자동 보관(지금 동작과 같음)이다.
  */

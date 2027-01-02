@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ChannelPort, MessageRef, OutboundMessage, PostTarget, SecretModalHandle } from "../src/channel/port";
+import type { ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../src/channel/port";
 import { OriginMailbox } from "../src/core/mailbox";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
@@ -19,7 +19,6 @@ class OwnershipPort implements ChannelPort {
 	readonly platform = "discord" as const;
 	readonly posts: Array<{ ts: string; msg: OutboundMessage }> = [];
 	readonly edits: Array<{ ref: MessageRef; msg: OutboundMessage }> = [];
-	readonly modalCancels: string[] = [];
 	readonly #postWaiters = new Map<number, () => void>();
 	readonly #editWaiters = new Map<string, () => void>();
 	#seq = 1;
@@ -51,19 +50,6 @@ class OwnershipPort implements ChannelPort {
 	mentionUser(userId: string): string {
 		return `<@${userId}>`;
 	}
-	requestSecretModal(options: { title: string }): SecretModalHandle {
-		const customId = `secret:${options.title}:${this.#seq}`;
-		const settled = Promise.withResolvers<{ ok: false; reason: "cancelled" }>();
-		return {
-			customId,
-			promise: settled.promise,
-			cancel: () => {
-				this.modalCancels.push(customId);
-				settled.resolve({ ok: false, reason: "cancelled" });
-			},
-		};
-	}
-
 	async waitForPost(index: number): Promise<string> {
 		if (this.posts[index] === undefined) {
 			const { promise, resolve } = Promise.withResolvers<void>();
@@ -117,29 +103,20 @@ describe("approval and dialog turn opRef ownership", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("withdrawForTurn cancels op1 approval/choice/secret/heldInput and rejects late clicks and replies", async () => {
+	test("withdrawForTurn cancels op1 approval/choice/heldInput and rejects late clicks and replies", async () => {
 		const op1Origin = { originKey: ORIGIN_KEY, channel: OWNER_DM, threadTs: THREAD, opRef: "op-1" };
 		const approvalPromise = broker.ask(OWNER_DM, "rm data", { origin: op1Origin });
 		const approvalTs = await port.waitForPost(0);
 		await port.waitForButtons(approvalTs);
 		const choice = await broker.choose(op1Origin, { text: "❓ pick", buttons: ["A", "B"], fallback: "A" });
 		const choiceTs = await port.waitForPost(1);
-		const secretPosted = Promise.withResolvers<void>();
-		const secretPromise = broker.requestSecret(
-			op1Origin,
-			{ title: "op1-key", label: "key" },
-			{ trackDialog: true, onPosted: () => secretPosted.resolve() },
-		);
-		await within(secretPosted.promise, 2_000, "op1 secret posted");
 		broker.holdInput(ORIGIN_KEY, "op-1", "held-for-op1");
 
-		expect(broker.openDialogs(ORIGIN_KEY, "op-1")).toBe(2);
-		expect(broker.withdrawForTurn(ORIGIN_KEY, "op-1", "owner_stop")).toBe(3);
+		expect(broker.openDialogs(ORIGIN_KEY, "op-1")).toBe(1);
+		expect(broker.withdrawForTurn(ORIGIN_KEY, "op-1", "owner_stop")).toBe(2);
 
 		expect(await within(approvalPromise, 2_000, "op1 approval")).toBe("denied");
 		expect(await within(choice.next(), 2_000, "op1 choice")).toEqual({ kind: "cancelled" });
-		expect(await within(secretPromise, 2_000, "op1 secret")).toEqual({ ok: false, reason: "cancelled" });
-		expect(port.modalCancels).toHaveLength(1);
 		expect(store.getApproval(`${OWNER_DM}:${approvalTs}`)?.status).toBe("expired");
 		expect(store.getApproval(`${OWNER_DM}:${choiceTs}`)?.status).toBe("expired");
 		expect(broker.takeInput(ORIGIN_KEY, "op-1")).toBeUndefined();
@@ -155,23 +132,20 @@ describe("approval and dialog turn opRef ownership", () => {
 		expect(store.getApproval(`${OWNER_DM}:${approvalTs}`)?.status).toBe("expired");
 	});
 
-	test("opRef scoping isolates op2 and standalone !secret from op1", async () => {
+	test("opRef scoping isolates op2 from op1", async () => {
 		const op1 = { originKey: ORIGIN_KEY, channel: OWNER_DM, threadTs: THREAD, opRef: "op-1" };
 		const op2 = { originKey: ORIGIN_KEY, channel: OWNER_DM, threadTs: THREAD, opRef: "op-2" };
-		const standalone = { originKey: ORIGIN_KEY, channel: OWNER_DM, threadTs: THREAD };
 
 		const op1Choice = await broker.choose(op1, { text: "❓ op1", buttons: ["1", "2"], fallback: "1" });
 		const op2Choice = await broker.choose(op2, { text: "❓ op2", buttons: ["1", "2"], fallback: "1" });
 		const op2Approval = broker.ask(OWNER_DM, "op2 approval", { origin: op2 });
 		const op2ApprovalTs = await port.waitForPost(2);
 		await port.waitForButtons(op2ApprovalTs);
-		const standalonePosted = Promise.withResolvers<void>();
-		const standaloneSecret = broker.requestSecret(
-			standalone,
-			{ title: "standalone", label: "key" },
-			{ trackDialog: false, onPosted: () => standalonePosted.resolve() },
-		);
-		await within(standalonePosted.promise, 2_000, "standalone secret posted");
+		const standalone = broker.ask(OWNER_DM, "standalone", {
+			origin: { originKey: ORIGIN_KEY, channel: OWNER_DM, threadTs: THREAD },
+		});
+		const standaloneTs = await port.waitForPost(3);
+		await port.waitForButtons(standaloneTs);
 		broker.holdInput(ORIGIN_KEY, "op-2", "keep-op2-input");
 
 		expect(broker.openDialogs(ORIGIN_KEY, "op-2")).toBe(1);
@@ -185,21 +159,18 @@ describe("approval and dialog turn opRef ownership", () => {
 
 		expect(broker.withdrawForTurn(ORIGIN_KEY, "op-1", "aborted")).toBe(1);
 		expect(await within(op1Choice.next(), 2_000, "op1 cancelled")).toEqual({ kind: "cancelled" });
-		expect(port.modalCancels).toEqual([]);
 		expect(broker.handleAction({ actionId: approvalActionId("approve", OWNER_DM, op2ApprovalTs), userId: OWNER })).toBe(
 			true,
 		);
 		expect(await within(op2Approval, 2_000, "op2 approval")).toBe("approved");
-
-		broker.withdrawForTurn(ORIGIN_KEY, "op-2", "done");
-		expect(port.modalCancels).toEqual([]);
-		await broker.cancelForRestart();
-		expect(await within(standaloneSecret, 2_000, "standalone secret")).toEqual({ ok: false, reason: "cancelled" });
+		expect(broker.handleAction({ actionId: approvalActionId("approve", OWNER_DM, standaloneTs), userId: OWNER })).toBe(
+			true,
+		);
+		expect(await within(standalone, 2_000, "standalone approval")).toBe("approved");
 	});
 
-	test("buildHostTools attaches live turnOpRef to approval and dispatch approval origins", async () => {
+	test("buildHostTools attaches live turnOpRef to approval origins", async () => {
 		let currentOp: string | undefined = "op-tool-1";
-		let dispatchOriginOp: string | undefined;
 		const tools = buildHostTools({
 			originKey: ORIGIN_KEY,
 			channels: registryOf(port),
@@ -210,32 +181,12 @@ describe("approval and dialog turn opRef ownership", () => {
 			channel: OWNER_DM,
 			threadTs: () => THREAD,
 			turnOpRef: () => currentOp,
-			dispatchTool: (approve) => ({
-				name: "jabbu_dispatch",
-				label: "dispatch",
-				description: "dispatch",
-				parameters: { type: "object", properties: {} },
-				execute: async () => {
-					const wait = approve("high risk", {}, new AbortController().signal);
-					const ts = await port.waitForPost(0);
-					await port.waitForButtons(ts);
-					dispatchOriginOp = broker.pendingRequests().find((r) => r.approvalId === `${OWNER_DM}:${ts}`)?.originKey;
-					expect(broker.withdrawForTurn(ORIGIN_KEY, "op-tool-1", "test")).toBe(1);
-					const res = await wait;
-					return typeof res === "string" ? res : res.replied;
-				},
-			}),
 		});
-		const dispatchTool = tools.find((tool) => tool.name === "jabbu_dispatch");
-		expect(dispatchTool).toBeDefined();
-		expect(await dispatchTool?.execute({}, { signal: new AbortController().signal })).toBe("denied");
-		expect(dispatchOriginOp).toBe(ORIGIN_KEY);
-
 		const approvalTool = tools.find((tool) => tool.name === "jabbu_request_approval");
 		expect(approvalTool).toBeDefined();
 		currentOp = "op-tool-2";
 		const askWait = approvalTool?.execute({ summary: "push" }, { signal: new AbortController().signal });
-		const ts2 = await port.waitForPost(1);
+		const ts2 = await port.waitForPost(0);
 		await port.waitForButtons(ts2);
 		expect(broker.withdrawForTurn(ORIGIN_KEY, "op-tool-2", "aborted")).toBe(1);
 		expect(await askWait).toBe("denied");

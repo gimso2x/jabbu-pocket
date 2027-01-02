@@ -2,11 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { ConfigError, loadConfig } from "../src/config";
 import { LIVE_FIELDS, planReload } from "../src/daemon/reload";
-import { gateHandoff } from "../src/dispatch/tool";
+import { buildDispatchTool } from "../src/dispatch/tool";
 import { gateLaneBrief } from "../src/lanes/brief-gate";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { compileCommandGlob, matchCommandGlobInText, matchDeniedArgv } from "../src/safety/command-glob";
-import { HANDOFF_SCAN_BYTES, scanHandoffBrief } from "../src/safety/handoff-risk";
+import { OWNER_DENY_SCAN_BYTES, ownerDeniedIn } from "../src/safety/owner-deny";
 import { makeHome } from "./helpers/bot-home";
 import { cpuNow } from "./helpers/cpu-time";
 
@@ -69,7 +69,7 @@ describe("owner-deny-floor", () => {
 		});
 	});
 
-	describe("command-glob and scanHandoffBrief floor", () => {
+	describe("command-glob and ownerDeniedIn floor", () => {
 		test("command-glob matches slashes, case-insensitively, compound commands, and character classes", () => {
 			for (const [pattern, text, shouldMatch] of [
 				["rm -rf *", "rm -rf /etc/passwd", true],
@@ -340,102 +340,120 @@ describe("owner-deny-floor", () => {
 		test("detects case variants, quote obfuscation, git global options, inline backticks, and never downgrades on FORBIDDING", () => {
 			const denyGlobs = ["rm -rf *", "git push*", "terraform destroy*", "terraform destroy"];
 
-			const upper = scanHandoffBrief("TERRAFORM DESTROY -auto-approve", { denyGlobs });
-			expect(upper.verdict).toBe("high_risk");
-			expect(upper.ownerDenied).toContain("terraform destroy*");
-
-			const obfuscated = scanHandoffBrief('r""m -rf /data', { denyGlobs: ["rm -rf *"] });
-			expect(obfuscated.verdict).toBe("high_risk");
-			expect(obfuscated.ownerDenied).toEqual(["rm -rf *"]);
-
-			const gitGlobal = scanHandoffBrief("git -C /repo push origin main", { denyGlobs: ["git push*"] });
-			expect(gitGlobal.verdict).toBe("high_risk");
-			expect(gitGlobal.ownerDenied).toEqual(["git push*"]);
-
-			const inlineSpan = scanHandoffBrief("다음을 실행 `terraform destroy` 뒤 확인", {
-				denyGlobs: ["terraform destroy"],
-			});
-			expect(inlineSpan.verdict).toBe("high_risk");
-			expect(inlineSpan.ownerDenied).toEqual(["terraform destroy"]);
+			expect(ownerDeniedIn("TERRAFORM DESTROY -auto-approve", denyGlobs)).toContain("terraform destroy*");
+			expect(ownerDeniedIn('r""m -rf /data', ["rm -rf *"])).toEqual(["rm -rf *"]);
+			expect(ownerDeniedIn("git -C /repo push origin main", ["git push*"])).toEqual(["git push*"]);
+			expect(ownerDeniedIn("다음을 실행 `terraform destroy` 뒤 확인", ["terraform destroy"])).toEqual([
+				"terraform destroy",
+			]);
 
 			// Forbidding prose or rule-definition formatting cannot downgrade an owner deny floor.
-			const forbidden = scanHandoffBrief("절대 terraform destroy 실행하지 마세요", {
-				denyGlobs: ["terraform destroy*"],
-			});
-			expect(forbidden.verdict).toBe("high_risk");
-			expect(forbidden.ownerDenied).toEqual(["terraform destroy*"]);
-			expect(
-				forbidden.findings.some((f) => f.rule === "owner_deny:terraform destroy*" && f.severity === "high_risk"),
-			).toBe(true);
+			expect(ownerDeniedIn("절대 terraform destroy 실행하지 마세요", ["terraform destroy*"])).toEqual([
+				"terraform destroy*",
+			]);
+			expect(ownerDeniedIn("- `owner_deny:terraform destroy*`: `terraform destroy`", ["terraform destroy*"])).toContain(
+				"terraform destroy*",
+			);
 
-			const ruleDoc = scanHandoffBrief("- `owner_deny:terraform destroy*`: `terraform destroy`", {
-				denyGlobs: ["terraform destroy*"],
-			});
-			expect(ruleDoc.verdict).toBe("high_risk");
-			expect(ruleDoc.ownerDenied).toContain("terraform destroy*");
+			expect(ownerDeniedIn("terraform plan && confirm -rf /data", denyGlobs)).toBeUndefined();
 
-			const clean = scanHandoffBrief("terraform plan && confirm -rf /data", { denyGlobs });
-			expect(clean.verdict).toBe("clear");
-			expect(clean.ownerDenied).toBeUndefined();
-
-			// Truncated >64 KiB brief fails closed when denyGlobs are active.
+			// Truncated >64 KiB brief fails closed when deny globs are active.
 			const oversized = `${"안전한 설명 ".repeat(7000)}\ntail`;
-			expect(Buffer.byteLength(oversized)).toBeGreaterThan(HANDOFF_SCAN_BYTES);
-			const truncScan = scanHandoffBrief(oversized, { denyGlobs: ["terraform destroy*"] });
-			expect(truncScan.truncated).toBe(true);
-			expect(truncScan.verdict).toBe("high_risk");
-			expect(truncScan.ownerDenied).toContain("truncated");
+			expect(Buffer.byteLength(oversized)).toBeGreaterThan(OWNER_DENY_SCAN_BYTES);
+			expect(ownerDeniedIn(oversized, ["terraform destroy*"])).toContain("truncated");
 
-			// Empty or omitted denyGlobs leave ownerDenied undefined.
-			expect(scanHandoffBrief("echo ok").ownerDenied).toBeUndefined();
-			expect(scanHandoffBrief("echo ok", { denyGlobs: [] }).ownerDenied).toBeUndefined();
+			// An empty list denies nothing, whatever the text.
+			expect(ownerDeniedIn("echo ok", [])).toBeUndefined();
+			expect(ownerDeniedIn(oversized, [])).toBeUndefined();
+		});
+
+		test.each([
+			["an ANSI-C quote", "git $'push' origin main"],
+			["escapes inside a word", "git p\\ush origin main"],
+			["a git alias on the command line", "git -c alias.h=push h origin main"],
+			["a brace list", "git {push,origin,main}"],
+			["a redirection before the subcommand", "git 2>&1 push origin main"],
+			["a command continued on the next line", "git \\\npush origin main"],
+			["a word continued on the next line", "git pu\\\nsh origin main"],
+			["an invisible character", "git pu\u200bsh origin main"],
+			["an HTML comment", "git <!-- x -->push origin main"],
+			["emphasis marks", "git **push** origin main"],
+			["separate code spans", "`git` `push` origin main"],
+			["a code span inside a word", "git pu`sh` origin main"],
+			["an inline tag", "git <b>push</b> origin main"],
+		])("a deny glob sees the command behind %s", (_label, text) => {
+			expect(ownerDeniedIn(text, ["git push*"])).toEqual(["git push*"]);
+		});
+
+		test("a deny glob sees the command inside a quote that spans lines", () => {
+			expect(ownerDeniedIn("psql -c 'DROP\nTABLE jobs;'", ["psql -c *drop table*"])).toEqual(["psql -c *drop table*"]);
+		});
+
+		test.each([
+			["a double quote", 'psql -c "DELETE\nFROM users;"', "*delete from*"],
+			["a double quote on a TRUNCATE", 'psql -c "TRUNCATE\nTABLE inbound;"', "*truncate table*"],
+			["escaped quotes inside a quote", 'psql -c "SELECT \\"x\\"; DELETE\nFROM users;"', "*delete from*"],
+			["a quote inside a shell fence", "작업:\n```sh\npsql -c 'DROP\nTABLE jobs;'\n```", "*drop table*"],
+			["a quote after an apostrophe", "I don't think\nit's a 'DROP\nTABLE jobs;'", "*drop table*"],
+			["a quote of 16 lines", `'DROP\nTABLE jobs;${"\nSELECT 1".repeat(14)}'`, "*drop table*"],
+		])("a deny glob sees the command across lines of %s", (_label, text, glob) => {
+			expect(ownerDeniedIn(text, [glob])).toEqual([glob]);
+		});
+
+		test.each([
+			["a diff fence", "```diff\n'DROP\nTABLE jobs;'\n```"],
+			["an sql fence", "```sql\n'DROP\nTABLE jobs;'\n```"],
+			["a quote interrupted by a json fence", "'DROP\nTABLE\n```json\n{}\n```\njobs;'"],
+			["an unclosed quote", "echo 'unclosed\nDROP\nTABLE jobs;"],
+			["a quote of 17 lines", `'DROP\nTABLE jobs;${"\nSELECT 1".repeat(15)}'`],
+			["a quote over 4096 characters", `'DROP\nTABLE jobs;\n${"x".repeat(4100)}'`],
+			["English apostrophes", "we don't DROP\nTABLE users' guide isn't new"],
+		])("lines are not joined across %s", (_label, text) => {
+			expect(ownerDeniedIn(text, ["*drop table*"])).toBeUndefined();
+		});
+
+		test("list items and placeholders do not join into a denied command", () => {
+			for (const text of ["<li>git</li><li>push</li>", "`git`, `push`", "git log\npush", "git <push>"])
+				expect({ text, denied: ownerDeniedIn(text, ["git push*"]) }).toEqual({ text, denied: undefined });
 		});
 	});
 
 	describe("fail-closed enforcement across the dispatch and lane gates", () => {
-		test("gateHandoff throws before calling deps.approve", async () => {
-			let approveCalls = 0;
+		test("jabbu_dispatch refuses the task before any process runs", async () => {
 			const warnings: string[] = [];
+			const runs: string[][] = [];
+			const tool = buildDispatchTool({
+				originKey: "discord/ch/1",
+				ompExecutable: "omp",
+				homeDir: "/h",
+				workspaceDir: "/h/ws",
+				extraDenyCommands: () => ["terraform destroy*"],
+				run: async (cmd) => {
+					runs.push(cmd);
+					return { code: 0, stdout: "ok", timedOut: false };
+				},
+				log: { info: () => {}, warn: (event) => warnings.push(event) },
+			});
 			await expect(
-				gateHandoff(
-					{
-						originKey: "discord/ch/1",
-						extraDenyCommands: () => ["terraform destroy*"],
-						approve: async () => {
-							approveCalls += 1;
-							return "approved";
-						},
-						log: { info: () => {}, warn: (event) => warnings.push(event) },
-					},
-					"먼저 terraform destroy -auto-approve 실행",
-					new AbortController().signal,
-				),
+				tool.execute({ task: "먼저 terraform destroy -auto-approve 실행" }, { signal: new AbortController().signal }),
 			).rejects.toThrow("오너 명령 차단 목록(terraform destroy*)");
-			expect(approveCalls).toBe(0);
+			expect(runs).toEqual([]);
 			expect(warnings).toContain("dispatch_owner_deny_blocked");
 		});
 
-		test("gateLaneBrief throws LaneInputError without calling requestApproval", async () => {
-			let approvalCalls = 0;
-			await expect(
-				gateLaneBrief(
-					{
-						extraDenyCommands: () => ["kubectl delete*"],
-						requestApproval: async () => {
-							approvalCalls += 1;
-							return "approved";
-						},
-						log: { info: () => {}, warn: () => {} } as never,
-					},
-					{
-						channel: "C1",
-						parentOrigin: "discord/ch/C1",
-						title: "정리",
-						brief: "kubectl delete namespace staging",
-					},
-				),
-			).rejects.toBeInstanceOf(LaneInputError);
-			expect(approvalCalls).toBe(0);
+		test.each([
+			["title", { title: "kubectl delete namespace staging", brief: "정리" }],
+			["brief", { title: "정리", brief: "kubectl delete namespace staging" }],
+			["acceptance item", { title: "정리", brief: "정리", acceptance: [{ text: "kubectl delete namespace staging" }] }],
+		])("gateLaneBrief throws LaneInputError for a denied command in the %s", (_part, input) => {
+			const deps = {
+				extraDenyCommands: () => ["kubectl delete*"],
+				log: { info: () => {}, warn: () => {} } as never,
+			};
+			const gate = () =>
+				gateLaneBrief(deps, { channel: "C1", parentOrigin: "discord/ch/C1", ...(input as { title: string }) });
+			expect(gate).toThrow(LaneInputError);
+			expect(gate).toThrow("오너 명령 차단 목록(kubectl delete*)");
 		});
 	});
 });

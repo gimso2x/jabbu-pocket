@@ -16,7 +16,7 @@ import type { ChannelRegistry } from "../channel/registry";
 import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import type { Logger } from "../log";
 import { maskKnownFragments, redact, secretShapes } from "../redact";
-import type { ApprovalBroker, ApprovalDetail, ApprovalResult } from "./approval";
+import type { ApprovalBroker, ApprovalDetail } from "./approval";
 import { isForbiddenEnvBasename, protectedDirs } from "./forbidden-paths";
 import { isInside } from "./inside";
 import { sendFileToolName } from "./prompt";
@@ -141,8 +141,8 @@ export interface HostToolDeps {
 	threadTs?: () => string | undefined;
 	/** Running turn's opRef when a host tool opens an approval card; absent for standalone callers. */
 	turnOpRef?: () => string | undefined;
-	/** The dispatch tool around this module's approval card (the daemon wires `dispatch/tool`); chat origins only. */
-	dispatchTool?: (approve: DispatchApprove) => HostToolDef;
+	/** The dispatch tool (the daemon wires `dispatch/tool`); chat origins only. */
+	dispatchTool?: HostToolDef;
 	/** Home of the user running the bot (tests override); default `os.homedir()`. */
 	userHome?: string;
 	/** Read on every upload (a reload changes it): config `hostTools.extraForbiddenPaths`, refused on top of the built-ins. */
@@ -150,13 +150,6 @@ export interface HostToolDeps {
 	/** Files the hard-link check walks per protected directory (tests lower it); default `HARD_LINK_SCAN_FILES`. */
 	hardLinkScanFiles?: number;
 }
-
-/** The owner approval card of a high_risk dispatch brief, on the session's conversation. */
-export type DispatchApprove = (
-	summary: string,
-	detail: ApprovalDetail,
-	signal?: AbortSignal,
-) => Promise<ApprovalResult>;
 
 /** A file cleared for upload: its real path and the very bytes that were checked. Uploads send `bytes`, never reopen. */
 export interface UploadableFile {
@@ -268,24 +261,7 @@ export function buildHostTools(deps: HostToolDeps): HostToolDef[] {
 		return channel;
 	};
 	// The dispatch tool is a chat-surface feature: DM and channel sessions only (lanes, monitors, review never).
-	const dispatch =
-		deps.dispatchTool !== undefined && chatOrigin !== undefined
-			? // A high_risk worker brief asks the owner on the same card as `jabbu_request_approval`.
-				deps.dispatchTool((summary, detail, signal) => {
-					const target = needChannel();
-					const opRef = deps.turnOpRef?.();
-					return deps.broker.ask(target, summary, {
-						signal,
-						detail,
-						origin: {
-							originKey: deps.originKey,
-							channel: target,
-							threadTs: deps.threadTs?.(),
-							...(opRef === undefined ? {} : { opRef }),
-						},
-					});
-				})
-			: undefined;
+	const dispatch = chatOrigin === undefined ? undefined : deps.dispatchTool;
 	return [
 		...(dispatch === undefined ? [] : [dispatch]),
 		// Only where the platform's port can upload. Upload and approval post into the session's conversation: a

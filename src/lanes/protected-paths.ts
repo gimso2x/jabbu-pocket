@@ -31,7 +31,6 @@ const ZONES: ReadonlyArray<{ floor: LaneRisk; globs: readonly string[] }> = [
 			"src/store/removed-tables.ts",
 			"src/store/schema-version.ts",
 			"src/store/followups.ts",
-			"src/store/promises.ts",
 			"src/monitors/ledger.ts",
 			"src/dashboard/server.ts",
 			"src/allowed-hosts.ts",

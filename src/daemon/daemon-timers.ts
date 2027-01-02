@@ -15,8 +15,8 @@ import type { DaemonContext } from "./daemon-context";
 import type { recordReportNotice, settleThreads } from "./daemon-notify";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 
-/** Head of a fired timer's turn text (the promise watch tells these turns from other `[자동 후속]` reports by it). */
-export const TIMER_TURN_HEAD = `${AUTO_FOLLOWUP_PREFIX}] 타이머 `;
+/** Head of a fired timer's turn text. */
+const TIMER_TURN_HEAD = `${AUTO_FOLLOWUP_PREFIX}] 타이머 `;
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;

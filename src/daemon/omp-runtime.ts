@@ -153,10 +153,6 @@ export const ompRuntime: AgentRuntime = {
 		}
 	},
 
-	resolveDefaultProvider(provider: string | undefined): string | undefined {
-		return provider;
-	},
-
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver {
 		const { deps, origin, sessionDir, systemPrompt, answerDialog, standby } = input;
 		recordSpawnPromptHash(deps.log, sessionDir, systemPrompt);

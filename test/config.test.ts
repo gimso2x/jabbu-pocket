@@ -547,63 +547,6 @@ describe("config", () => {
 			writeConfig(baseConfig({ lanes: { land: { [repoA]: { mode: "ff" }, [`${repoB}/`]: { mode: "pr" } } } }));
 			expect(loadConfig(home).lanes).toEqual({ land: { [repoA]: { mode: "ff" }, [repoB]: { mode: "pr" } } });
 		});
-
-		describe("lanes.land remotes", () => {
-			const dispatchHosts = { wsl: { ssh: "wsl-box" }, oci: { ssh: "me@oci" } };
-			const landOf = (repo: string, remotes: unknown, extra: Record<string, unknown> = {}) => ({
-				[repo]: { mode: "pr", remotes },
-				...extra,
-			});
-			/** `lanes` is written BEFORE `dispatchHosts`: the host check must not depend on key order. */
-			const writeLanesFirst = (land: unknown, hosts: unknown = dispatchHosts): void =>
-				writeConfig({ ...baseConfig(), lanes: { land }, dispatchHosts: hosts, recordsRepo: "/r/records" });
-
-			test("remotes load as given (trailing slash dropped) and lanes may precede dispatchHosts", () => {
-				const repo = makeRepo(repoDirs);
-				writeLanesFirst(landOf(repo, { wsl: "/home/me/repo/", oci: "/srv/repo" }));
-				const cfg = loadConfig(home);
-				expect(cfg.lanes?.land?.[repo]).toEqual({ mode: "pr", remotes: { wsl: "/home/me/repo", oci: "/srv/repo" } });
-				expect(cfg.dispatchHosts).toEqual(dispatchHosts);
-			});
-
-			test("remotes naming a host that dispatchHosts lacks is invalid, whichever key comes first", () => {
-				const repo = makeRepo(repoDirs);
-				writeLanesFirst(landOf(repo, { nope: "/srv/repo" }));
-				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.nope`);
-				writeConfig({
-					...baseConfig({ dispatchHosts }),
-					lanes: { land: landOf(repo, { nope: "/srv/repo" }) },
-				});
-				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.nope`);
-				writeConfig({ ...baseConfig(), lanes: { land: landOf(repo, { wsl: "/srv/repo" }) } });
-				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.wsl`);
-			});
-
-			test("remotes with a relative or unsafe path, or a non-object value, is invalid", () => {
-				const repo = makeRepo(repoDirs);
-				for (const remotes of [{ wsl: "repo" }, { wsl: "/srv/../repo" }, { wsl: "/srv/re po" }, { wsl: 7 }]) {
-					writeLanesFirst(landOf(repo, remotes));
-					expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes.wsl`);
-				}
-				for (const remotes of ["/srv/repo", ["/srv/repo"], null]) {
-					writeLanesFirst(landOf(repo, remotes));
-					expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repo}.remotes`);
-				}
-			});
-
-			test("the same host and path under two lanes.land entries is invalid; the same path on another host is fine", () => {
-				const repoA = makeRepo(repoDirs);
-				const repoB = makeRepo(repoDirs);
-				const two = (remotesB: unknown) => ({
-					[repoA]: { mode: "pr", remotes: { wsl: "/srv/repo" } },
-					[repoB]: { mode: "pr", remotes: remotesB },
-				});
-				writeLanesFirst(two({ wsl: "/srv/repo/" }));
-				expect(catchError(() => loadConfig(home)).message).toContain(`field=lanes.land.${repoB}.remotes.wsl`);
-				writeLanesFirst(two({ oci: "/srv/repo" }));
-				expect(loadConfig(home).lanes?.land?.[repoB]?.remotes).toEqual({ oci: "/srv/repo" });
-			});
-		});
 	});
 
 	describe("channels", () => {
@@ -988,42 +931,14 @@ describe("config", () => {
 		});
 	});
 
-	describe("dispatchHosts and worker keys", () => {
-		const hosts = { wsl: { ssh: "wsl" } };
-
-		test("dispatchHosts load with no runtime key; a host without runtime stays ssh-omp's default", () => {
-			const cfg = load(baseConfig({ dispatchHosts: hosts }));
-			expect(cfg.dispatchHosts).toEqual(hosts);
-			expect(cfg.dispatchHosts?.wsl?.runtime).toBeUndefined();
-			expect(
-				load(baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", runtime: "ssh-omp" } } })).dispatchHosts?.wsl?.runtime,
-			).toBe("ssh-omp");
-		});
-
+	describe("removed worker keys, records repo and spawn-bound strings", () => {
 		test.each([
 			["an empty root herdr", baseConfig({ herdr: {} }), "field=herdr ("],
 			["a root herdr with a bin", baseConfig({ herdr: { bin: "/opt/herdr/bin/herdr" } }), "field=herdr ("],
 			["a non-object root herdr", baseConfig({ herdr: true }), "field=herdr ("],
-			[
-				"dispatchHosts.<h>.herdrBin",
-				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", herdrBin: "/opt/herdr" } } }),
-				"field=dispatchHosts.wsl.herdrBin (",
-			],
-			[
-				'dispatchHosts.<h>.runtime "herdr"',
-				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", runtime: "herdr" } } }),
-				"field=dispatchHosts.wsl.runtime (",
-			],
 		])("the removed %s is refused as config_invalid naming the field", (_name, cfg, field) => {
 			const err = expectInvalid(cfg, field);
 			expect(err.message).toContain("제거된 herdr 워커 런타임 설정");
-		});
-
-		test("an unknown dispatchHosts runtime value is still refused", () => {
-			expectInvalid(
-				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", runtime: "tmux" } } }),
-				"field=dispatchHosts.wsl.runtime",
-			);
 		});
 
 		test.each([
@@ -1042,65 +957,10 @@ describe("config", () => {
 			expect(err.message).toContain("제거된 herdr 에이전트 보드 설정");
 		});
 
-		test("dispatchHosts.<h>.ompArgs load as given; absent stays absent", () => {
-			const plain = load(baseConfig({ dispatchHosts: hosts }));
-			expect(plain.dispatchHosts?.wsl).toEqual({ ssh: "wsl" });
-			const withArgs = { wsl: { ssh: "wsl", ompArgs: ["--prewalk", "--thinking", "high"] } };
-			const cfg = load(baseConfig({ dispatchHosts: withArgs }));
-			expect(cfg.dispatchHosts).toEqual(withArgs);
-		});
-
-		test("dispatchHosts.<h>.description trims valid text and rejects blank, control chars, >200 chars, or non-strings", () => {
-			const valid = load(
-				baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", description: "  Linux x64 build box  " } } }),
-			);
-			expect(valid.dispatchHosts?.wsl?.description).toBe("Linux x64 build box");
-			const atMax = "가".repeat(200);
-			expect(
-				load(baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", description: ` ${atMax} ` } } })).dispatchHosts?.wsl
-					?.description,
-			).toBe(atMax);
-			for (const bad of ["", "   ", "line1\nline2", "has\0nul", "a".repeat(201), 123]) {
-				expectInvalid(
-					baseConfig({ dispatchHosts: { wsl: { ssh: "wsl", description: bad } } }),
-					"field=dispatchHosts.wsl.description",
-				);
-			}
-		});
-
-		test("r47 C-F3: two dispatchHosts repos keys that collide after the trailing-slash strip are rejected", () => {
-			const hosts = { wsl: { ssh: "wsl", repos: { "/srv/a": "/r/a", "/srv/a/": "/r/b" } } };
-			expectInvalid(baseConfig({ dispatchHosts: hosts }), "(field=dispatchHosts.wsl.repos./srv/a/)");
-			const distinct = { wsl: { ssh: "wsl", repos: { "/srv/a/": "/r/a", "/srv/b": "/r/b" } } };
-			writeConfig(baseConfig({ dispatchHosts: distinct }));
-			expect(loadConfig(home).dispatchHosts?.wsl?.repos).toEqual({ "/srv/a": "/r/a", "/srv/b": "/r/b" });
-		});
-
-		test.each([
-			[
-				"an object ompArgs",
-				{ dispatchHosts: { wsl: { ssh: "wsl", ompArgs: { a: 1 } } } },
-				"(field=dispatchHosts.wsl.ompArgs)",
-			],
-			[
-				"an empty-string ompArgs element",
-				{ dispatchHosts: { wsl: { ssh: "wsl", ompArgs: [""] } } },
-				"(field=dispatchHosts.wsl.ompArgs)",
-			],
-			[
-				"an ompArgs element with a NUL byte",
-				{ dispatchHosts: { wsl: { ssh: "wsl", ompArgs: ["a\u0000b"] } } },
-				"(field=dispatchHosts.wsl.ompArgs)",
-			],
-		])("%s is rejected naming the key", (_name, extra, field) => {
-			expectInvalid(baseConfig({ ...extra }), field);
-		});
-
 		test("recordsRepo loads as given; absent stays absent", () => {
-			expect(load(baseConfig({ dispatchHosts: hosts })).recordsRepo).toBeUndefined();
-			const cfg = load(baseConfig({ dispatchHosts: hosts, recordsRepo: "/srv/records-private" }));
+			expect(load(baseConfig()).recordsRepo).toBeUndefined();
+			const cfg = load(baseConfig({ recordsRepo: "/srv/records-private" }));
 			expect(cfg.recordsRepo).toBe("/srv/records-private");
-			expect(cfg.dispatchHosts).toEqual(hosts);
 		});
 
 		test.each([
@@ -1108,11 +968,6 @@ describe("config", () => {
 			["a recordsRepo with a control character", { recordsRepo: "/srv/rec\nords" }, "(field=recordsRepo)"],
 			["a recordsRepo climbing out", { recordsRepo: "/srv/../etc" }, "(field=recordsRepo)"],
 			["a non-string recordsRepo", { recordsRepo: 1 }, "(field=recordsRepo)"],
-			[
-				"an unknown dispatchHosts key",
-				{ dispatchHosts: { wsl: { ssh: "wsl", recordDir: "/r" } } },
-				"(field=dispatchHosts.wsl.recordDir)",
-			],
 		])("%s is rejected naming the key", (_name, extra, field) => {
 			expectInvalid(baseConfig({ ...extra }), field);
 		});
@@ -1345,7 +1200,14 @@ describe("config", () => {
 		});
 
 		test("AC-5: peerHomes ssh target with a tilde home is accepted and carried through", () => {
-			const dashboard = { port: 7331, peerHomes: [{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" }] };
+			const dashboard = {
+				port: 7331,
+				peerHomes: [
+					{ name: "bot-r", home: "~/jabbu-bot-r", ssh: "bot-r.host" },
+					{ name: "bot-u", home: "~/jabbu-bot-u", ssh: "ubuntu@10.0.0.5" },
+					{ name: "bot-6", home: "~/jabbu-bot-6", ssh: "::1" },
+				],
+			};
 			expect(load(baseConfig({ dashboard })).dashboard).toEqual(dashboard);
 		});
 
@@ -1368,6 +1230,8 @@ describe("config", () => {
 			[[{ name: "a", home: "/h/a", ssh: "" }], "dashboard.peerHomes.0.ssh"],
 			[[{ name: "a", home: "/h/a", ssh: "-o ProxyJump=x" }], "dashboard.peerHomes.0.ssh"],
 			[[{ name: "a", home: "/h/a", ssh: "a b" }], "dashboard.peerHomes.0.ssh"],
+			[[{ name: "a", home: "/h/a", ssh: "-oProxyCommand=x" }], "dashboard.peerHomes.0.ssh"],
+			[[{ name: "a", home: "/h/a", ssh: "a\0b" }], "dashboard.peerHomes.0.ssh"],
 			["bot-a", "field=dashboard.peerHomes"],
 		])("AC-5: peerHomes %j is a ConfigError naming %s", (peerHomes, field) => {
 			expectInvalid(baseConfig({ dashboard: { port: 7331, peerHomes } }), field);
@@ -1502,12 +1366,6 @@ describe("config", () => {
 				"channels.discord.peerBots.0",
 				{ channels: { discord: discordBlock({ peerBots: [{ name: "peer", userId: "234567890123456789" }] }) } },
 			],
-			["dispatchHosts.box", { dispatchHosts: { box: { runtime: "ssh-omp", ssh: "box" } } }],
-			[
-				"dispatchHosts.box.pool",
-				{ dispatchHosts: { box: { runtime: "ssh-omp", ssh: "box", pool: { enabled: true } } } },
-			],
-			["dispatchPool", { dispatchPool: {} }],
 			["taskAutoLand", { taskAutoLand: { repos: [repo], maxRisk: "L1", review: { model: "m" } } }],
 			["taskAutoLand.review", { taskAutoLand: { repos: [repo], maxRisk: "L1", review: { model: "m" } } }],
 			[
@@ -1524,7 +1382,6 @@ describe("config", () => {
 			["council", { council: { models: ["a/one", "b/two"] } }],
 			["agyAccounts", { agent: "agy", agyAccounts: { dir: "/srv/agy" } }],
 			["presets.fast", { presets: { fast: { model: "a/one" } } }],
-			["quotaGate", { quotaGate: {} }],
 			["dashboard", { dashboard: { port: 8080 } }],
 			["dashboard.opsStatus", { dashboard: { port: 8080, opsStatus: { command: ["ops"] } } }],
 			["dashboard.usageLimits", { dashboard: { port: 8080, usageLimits: {} } }],
@@ -1565,13 +1422,6 @@ describe("config", () => {
 			for (const value of ["myhome", "./myhome", "a/b/.jabbu"]) {
 				expect(() => defaultHomeDir({ JABBU_HOME: value })).toThrow("JABBU_HOME must be absolute");
 			}
-		});
-
-		test("I-6: a dispatchHosts name with control characters loads but is flagged", () => {
-			writeConfig(baseConfig({ dispatchHosts: { "wsl\nfake ok": { ssh: "wsl" }, "oci-2": { ssh: "oci" } } }));
-			const cfg = loadConfig(home);
-			expect(cfg.warnings).toEqual([{ field: "dispatchHosts", reason: "unsafe_name" }]);
-			expect(Object.keys(cfg.dispatchHosts ?? {})).toContain("oci-2");
 		});
 
 		test("I-9: remoteDir slashes are collapsed; one that collapses to an empty dir is flagged", () => {

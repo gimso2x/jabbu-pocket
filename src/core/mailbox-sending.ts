@@ -167,28 +167,16 @@ export function settleFailedSend(deps: SendDeps, row: InboundRow, error: unknown
 
 /** `request_timeout` 뒤 드라이버를 멈춘 상태에서 세션 저널을 확인해 도구 미호출 실패면 닫고, 아니면 `uncertain`으로 보류한다. */
 export function settleTimedOutSend(
-	deps: Pick<MailboxDeps, "store" | "log" | "originKey" | "onQuotaError">,
+	deps: Pick<MailboxDeps, "store" | "log" | "originKey">,
 	row: InboundRow,
 	error: unknown,
 	sessionFile?: string,
-	model?: string,
 ): void {
 	const { store, log, originKey } = deps;
 	const id = row.platformMessageId;
 	const current = store.getInbound(id);
 	if (current?.state !== "sending") return;
-	const proof = tryCloseToolFreeFromFile(store, log, current, sessionFile, "send_timeout");
-	if (proof !== undefined) {
-		if (proof.failureKind === "provider_limit") {
-			deps.onQuotaError?.({
-				originKey,
-				threadRef: current.threadRef,
-				...(model === undefined ? {} : { model }),
-				reason: proof.reason,
-			});
-		}
-		return;
-	}
+	if (tryCloseToolFreeFromFile(store, log, current, sessionFile, "send_timeout") !== undefined) return;
 	try {
 		parkUncertainNotified(store, log, current, "prompt_timeout");
 		log.warn("inbound_uncertain", { origin: originKey, id, reason: "prompt_timeout", error: String(error) });

@@ -566,7 +566,6 @@ describe("store", () => {
 				() => {},
 				log,
 				{},
-				"Asia/Seoul",
 			);
 			opened.push(dStore);
 			dStore.ensureOrigin("o1", "/s/o1");

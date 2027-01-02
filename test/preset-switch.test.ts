@@ -2,12 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PresetConfig } from "../src/config";
-import { monitorOrigin } from "../src/core/origin-prefixes";
 import { presetCursorKey, resolveOriginPreset } from "../src/core/presets";
 import { childSettingsOf } from "../src/daemon/bot-driver";
 import { Daemon } from "../src/daemon/daemon";
 import type { DaemonOptions } from "../src/daemon/daemon-types";
-import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
 import { createLogger } from "../src/log";
 import { redact } from "../src/redact";
 import {
@@ -71,7 +69,6 @@ describe("preset switch reaches running children", () => {
 	let transport: WaitingDiscordTransport;
 	let children: Child[];
 	let holdTurns: boolean;
-	let limited: boolean;
 	let sent: number;
 	let spawned: PromiseWithResolvers<Child>;
 
@@ -79,7 +76,6 @@ describe("preset switch reaches running children", () => {
 		home = makeHome("jabbu-preset-switch-");
 		children = [];
 		holdTurns = false;
-		limited = false;
 		sent = 0;
 		spawned = Promise.withResolvers<Child>();
 	});
@@ -141,10 +137,7 @@ describe("preset switch reaches running children", () => {
 						return holdTurns;
 					},
 					models: MODELS,
-					respond: (prompt) => {
-						if (limited) throw new Error("429 usage limit exhausted");
-						return `ECHO ${prompt}`;
-					},
+					respond: (prompt) => `ECHO ${prompt}`,
 				});
 				children.push(child);
 				spawned.resolve(child);
@@ -312,90 +305,5 @@ describe("preset switch reaches running children", () => {
 		await turn(THREAD);
 
 		expect(stops(THREAD)).toBe(0);
-	});
-
-	/** Fails a turn of `place` with a provider limit, which holds that turn's provider. */
-	async function hitLimit(place: string): Promise<void> {
-		limited = true;
-		const failed = (post: string): boolean => post.includes("429 usage limit");
-		const before = transport.posts(failed).length;
-		await send(place);
-		await transport.waitForPosts(failed, before + 1);
-		limited = false;
-	}
-
-	const pending = (place: string): number =>
-		daemon.store.listInbound({ originKey: origin(place), state: "pending" }).length;
-
-	/** Sends a message to `place` and waits until a later command was answered, so the message has been judged. */
-	async function sendJudged(place: string): Promise<string> {
-		const text = await send(place);
-		await send(place, "!queue");
-		await transport.waitForPosts((post) => post.includes(text) && !post.startsWith("ECHO"));
-		return text;
-	}
-
-	test("a switch to another provider's preset releases a held conversation, and its own limit holds it", async () => {
-		await boot();
-		await hitLimit(OWN_THREAD);
-		const held = await sendJudged(THREAD);
-		expect(pending(THREAD)).toBe(1);
-
-		await preset(CHANNEL, "gamma");
-		await daemon.sweep(); // the pending sweep sends rows no longer held
-		await answered(held);
-
-		await hitLimit(THREAD);
-		await sendJudged(THREAD);
-		expect(pending(THREAD)).toBe(1);
-	});
-
-	test("a switch sends the switching conversation's own held message at once", async () => {
-		await boot();
-		await hitLimit(THREAD);
-		const held = await sendJudged(THREAD);
-
-		await preset(THREAD, "gamma");
-
-		await answered(held);
-	});
-
-	test("the provider judged is the one the turn would run: pinned, lane and monitor models beat the preset", async () => {
-		await boot({ [CHANNEL_ORIGIN]: "gamma" });
-		const store = daemon.store;
-		const provider = (originKey: string): string | undefined =>
-			effectiveProviderOfOrigin({ store, options }, originKey);
-
-		expect(provider(origin(THREAD))).toBe("other");
-		store.ensureOrigin(CHANNEL_ORIGIN, join(home.dir, "sessions", "channel"));
-		store.setOriginSettings(CHANNEL_ORIGIN, { model: "pinned/model", thinking: null });
-		expect(provider(origin(THREAD))).toBe("pinned");
-
-		const lane = "lane/L-0001";
-		store.insertLane({
-			name: "L-0001",
-			title: "lane",
-			threadRef: `${CHANNEL}:${THREAD}`,
-			originKey: lane,
-			cwd: home.dir,
-			sessionDir: join(home.dir, "sessions", "lane"),
-			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0, workerModel: "lane/model" },
-		});
-		store.setCursor(presetCursorKey(lane), "gamma");
-		expect(provider(lane)).toBe("lane");
-
-		const monitor = store.monitors.addMonitor({
-			name: "watch",
-			trigger: { kind: "script", command: ["/bin/true"], intervalMs: 3_600_000, fire: "every", once: false },
-			instruction: "x",
-			overlap: "queue",
-			enabled: false,
-		});
-		const watched = monitorOrigin(monitor.id);
-		store.ensureOrigin(watched, join(home.dir, "sessions", "watch"));
-		store.setCursor(presetCursorKey(watched), "gamma");
-		expect(provider(watched)).toBe("other");
-		store.setOriginSettings(watched, { model: "watched/model", thinking: null });
-		expect(provider(watched)).toBe("watched");
 	});
 });

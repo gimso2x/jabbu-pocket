@@ -141,17 +141,7 @@ const settle = async () => {
 describe("명령과 첨부", () => {
 	test("인자를 받는 명령은 첨부가 있어도 명령 줄만 기록하고 파일을 받지 않는다", async () => {
 		await start({ mentionFreeChannels: [PLAIN] });
-		const commands = [
-			"!model",
-			"!preset",
-			"!queue",
-			"!secret",
-			"!resume",
-			"!compact",
-			"!repair",
-			"!council",
-			"!model opus",
-		];
+		const commands = ["!model", "!preset", "!queue", "!resume", "!compact", "!repair", "!council", "!model opus"];
 		for (const command of commands) await transport.emitMessage(message(PLAIN, command, file()));
 		expect(inbound.map((m) => m.text)).toEqual(commands);
 		expect(new Set(inbound.map((m) => m.originKey))).toEqual(new Set([`discord/ch/${PLAIN}`]));

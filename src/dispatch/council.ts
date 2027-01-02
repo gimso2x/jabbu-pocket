@@ -80,8 +80,6 @@ export interface CouncilInput {
 	signal?: AbortSignal;
 	/** 단계가 끝날 때마다 한 줄(채팅 진행 알림용). */
 	progress?: (line: string) => void;
-	/** 대체 모델 호출 전 쿼터 보류 문구: 보류 중이면 그 대체는 부르지 않고 참여자를 실패로 남긴다. */
-	quotaRefusal?: (model: string) => string | undefined;
 	/** 레인 스레드의 읽기 전용 변경 스냅샷: 있으면 모든 프롬프트와 원문 보고서에 붙는다(없으면 기존과 동일). */
 	context?: CouncilContext;
 }
@@ -258,15 +256,12 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 		config.noToolModels?.includes(model) === true ? NO_TOOL_PROMPT_MAX_BYTES : undefined;
 	/** 줄여 보낸 호출마다 한 줄: 조용히 빠진 입력이 온전한 결과로 보이지 않게 결과 글과 원문에 붙는다. */
 	const notes: string[] = [];
-	// 비판·종합은 run이 호출 전에 보류를 다시 검사한다(답변은 시작 관문·대체가 맡는다).
 	const run = (
 		model: string,
 		stage: CouncilStage,
 		task: string,
 		cut: readonly string[] = [],
 	): Promise<CouncilCallResult> => {
-		const refusal = stage === "answer" ? undefined : input.quotaRefusal?.(model);
-		if (refusal !== undefined) return Promise.resolve({ ok: false, output: "", failure: refusal });
 		if (cut.length > 0) {
 			const name = stage === "critique" ? "비판" : "종합";
 			notes.push(`⚠ 입력 상한 때문에 줄여서 넣음 — ${name}(${model}): ${cut.join(", ")}`);
@@ -290,13 +285,10 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 		else p.failure = result === undefined ? "실행 실패" : reasonOf(result);
 	});
 	// (a') 대체: 실패(한도 소진·시간 초과 등)한 모델은 설정한 대체 모델로 한 번 다시 묻는다.
-	// 단, 대체 모델이 쿼터 보류 중이면 부르지 않고 참여자를 원래 실패 그대로 남긴다
-	// (대체된 모델이 비판·종합 단계에 그대로 쓰이므로, 검사를 빼면 우회가 협의 전체로 퍼진다).
 	const retried = participants.filter((p) => p.failure !== undefined && config.fallbacks?.[p.model] !== undefined);
 	await Promise.all(
 		retried.map(async (p) => {
 			const fallback = config.fallbacks?.[p.model] ?? "";
-			if (input.quotaRefusal?.(fallback) !== undefined) return;
 			const result = await run(fallback, "answer", prompt);
 			p.replaced = { model: p.model, failure: p.failure ?? "" };
 			p.model = fallback;
@@ -356,8 +348,7 @@ export async function runCouncil(input: CouncilInput): Promise<CouncilOutcome> {
 	// 종합은 원하는 모델(명시한 `synthModel`, 없으면 models[0])에 맡기되, 답하지 못했거나 이어서 부를 수 없는 모델에는 맡기지 않는다.
 	const wanted = config.synthModel ?? config.models[0] ?? "";
 	const first = synthModelFor(wanted, participants, alive);
-	const held = (model: string): boolean => input.quotaRefusal?.(model) !== undefined;
-	const { model: synthModel, why } = usableSynth(first, alive, held);
+	const { model: synthModel, why } = usableSynth(first, alive);
 	const reason = first === wanted ? why : "답하지 못해";
 	const swap = synthModel === wanted ? "" : ` (${wanted}가 ${reason} 바꿈)`;
 	const built = synthPrompt(question, answers, critiques, context, capOf(synthModel));
@@ -386,20 +377,13 @@ function synthModelFor(
 }
 
 /**
- * `first`가 비판에 실패했거나 쿼터 보류 중이면 대신 종합할 답한 모델: 비판까지 성공하고 보류가 아닌 모델, 없으면
- * 보류가 아닌 모델, 그것도 없으면 `first` 그대로(종합 호출이 그 사유로 실패한다). `why`는 `first`를 건너뛴 사유.
+ * `first`가 비판에 실패했으면 대신 종합할, 비판까지 성공한 답한 모델. 없으면 `first` 그대로.
+ * `why`는 `first`를 건너뛴 사유.
  */
-function usableSynth(
-	first: string,
-	alive: readonly CouncilParticipant[],
-	held: (model: string) => boolean,
-): { model: string; why: string } {
-	const failedCritique = alive.some((p) => p.model === first && p.critiqueFailure !== undefined);
-	const why = held(first) ? "쿼터 보류 중이라" : failedCritique ? "비판에 실패해" : "";
-	if (why === "") return { model: first, why };
-	const open = alive.filter((p) => !held(p.model));
-	const next = open.find((p) => p.critiqueFailure === undefined) ?? open.find((p) => p.model === first) ?? open[0];
-	return { model: next?.model ?? first, why };
+function usableSynth(first: string, alive: readonly CouncilParticipant[]): { model: string; why: string } {
+	if (!alive.some((p) => p.model === first && p.critiqueFailure !== undefined)) return { model: first, why: "" };
+	const next = alive.find((p) => p.critiqueFailure === undefined);
+	return { model: next?.model ?? first, why: "비판에 실패해" };
 }
 
 function finish(

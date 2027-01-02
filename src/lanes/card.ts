@@ -13,7 +13,7 @@ import { formatConfidence } from "./review";
 import { uncertainLine } from "./send-fence";
 import { CHECK_TIMEOUT_MS } from "./signals";
 import { expectsCheck } from "./start-args";
-import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED, OWNER_ACCEPTED } from "./status";
+import { INCONCLUSIVE_APPROVED, OWNER_ACCEPTED } from "./status";
 import { workerLine } from "./worker-tier";
 
 /**
@@ -236,14 +236,12 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 	];
 	const leftoverCount = `${leftovers.length}개${blockingLeft === 0 ? "" : `(막는 것 ${blockingLeft}개)`}`;
 	const held = meta.land?.autoLandHeld;
-	const integrity =
-		held === INTEGRITY_APPROVED
-			? [`⚠️ ${held}으로 닫힌 레인입니다(무결성 거부를 오너가 승인).`]
-			: held === INCONCLUSIVE_APPROVED
-				? [`⚠️ ${held}으로 닫힌 레인입니다(재실행 검사 ${CHECK_TIMEOUT_MS / 1000}초 초과를 오너가 승인).`]
-				: held === OWNER_ACCEPTED
-					? [`⚠️ ${held}으로 닫힌 레인입니다(실패한 검사를 오너가 수락).`]
-					: [];
+	const heldLine =
+		held === INCONCLUSIVE_APPROVED
+			? [`⚠️ ${held}으로 닫힌 레인입니다(재실행 검사 ${CHECK_TIMEOUT_MS / 1000}초 초과를 오너가 승인).`]
+			: held === OWNER_ACCEPTED
+				? [`⚠️ ${held}으로 닫힌 레인입니다(실패한 검사를 오너가 수락).`]
+				: [];
 	const fields = [
 		{ label: "수락기준(봇 확인/전체)", value: `${confirmed}/${acceptance.length}` },
 		{ label: "재실행 검사", value: `${passed}/${checks.length}${pending}` },
@@ -341,7 +339,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 			`📤 PR ${verb} 대기 · ${laneTitle}`,
 			[
 				...summary,
-				...integrity,
+				...heldLine,
 				...checkLine,
 				...changeLines,
 				...scopeLines,
@@ -378,7 +376,7 @@ export function buildLaneOutcomeCard(lane: LaneRow, view: LaneCardView): LaneCar
 			...skipped,
 			...findings,
 			...reviewModelLine,
-			...integrity,
+			...heldLine,
 			...checkLine,
 			...changeLines,
 			...scopeLines,

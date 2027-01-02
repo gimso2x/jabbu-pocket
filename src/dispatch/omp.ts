@@ -6,7 +6,7 @@ import { withSystemPromptFile } from "../omp/system-prompt-file";
 import { redactThenClip, redactThenClipHeadTail } from "../redact";
 import { DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 
-export { CUT_LOW_HALF, DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
+export { DEFAULT_STDOUT_CAP, realProcessRunner } from "./process-runner";
 export { remoteShellQuote };
 
 /** The bot's own child hygiene: `buildChildEnv`'s rules plus no inherited git redirects. */
@@ -134,8 +134,5 @@ export async function runOmpPrint(options: OmpPrintOptions): Promise<OmpPrintRes
 	return printResult(result, maxChars, options.stdoutMode);
 }
 
-/** One argv element tops out at 128KB: a task above this (UTF-8 bytes, after any ssh quoting) would make the spawn throw E2BIG. */
+/** One argv element tops out at 128KB: a task above this (UTF-8 bytes) would make the spawn throw E2BIG. */
 export const MAX_TASK_BYTES = 100_000;
-
-/** Owner agent names: short, lowercase, no surprises — they become worker agent names. */
-export const OWNER_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;

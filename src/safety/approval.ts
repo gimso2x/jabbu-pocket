@@ -1,20 +1,11 @@
-import {
-	type ActionButton,
-	type ChannelPort,
-	DEFAULT_SECRET_MODAL_TTL_MS,
-	type MessageRef,
-	type OutboundMessage,
-	type PostTarget,
-	type SecretModalOptions,
-	type SecretModalResult,
-} from "../channel/port";
+import type { ActionButton, ChannelPort, MessageRef, OutboundMessage, PostTarget } from "../channel/port";
 import type { ChannelRegistry } from "../channel/registry";
 import { cutCodePointSafe } from "../channel/text";
 import { isCommandText, shownAnswer, splitOwnerText, withFiles } from "../core/normalize";
 import { type ChatPlatform, parseChatOrigin, platformOfConversationId } from "../core/origin-key";
 import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
-import { indexSecretValue, redact } from "../redact";
+import { redact } from "../redact";
 import type { CardAnswerStore } from "../store/card-answers";
 import {
 	APPROVAL_TITLE,
@@ -55,14 +46,12 @@ import {
 	DETAIL_SECTIONS,
 } from "./choice-types";
 import { type AnyAsk, byKind, type CardRef, cardRefs, KINDS, OpenAsk, targetOf, threadRefOf } from "./open-ask";
-import { OwnerClicks } from "./owner-clicks";
 
 export {
 	APPROVAL_ACTION_PREFIX,
 	approvalActionId,
 	CHOICE_ACTION_PREFIX,
 	choiceActionId,
-	FIELD_LIMIT,
 	parseApprovalActionId,
 	parseApprovalRetryActionId,
 	parseChoiceActionId,
@@ -231,17 +220,6 @@ function answerLabel(value: string): string {
 	return known ?? (index === undefined ? `${value}(으)로` : `${Number(index) + 1}번 선택으로`);
 }
 
-interface SecretRequestOptions {
-	signal?: AbortSignal | undefined;
-	cardText?: string;
-	buttonLabel?: string;
-	indexValue?: boolean;
-	/** False: not counted by `openDialogs` (standalone `!secret`). */
-	trackDialog?: boolean;
-	/** Called after the button card post succeeds, before waiting for the modal result (lets a caller confirm posting). */
-	onPosted?: (card: MessageRef) => void;
-}
-
 interface CardReply {
 	approvalId: string;
 	ts: string;
@@ -254,8 +232,7 @@ interface CardReply {
 type Fields = Record<string, unknown>;
 
 /**
- * Puts cards to the owner and resolves on their answer: approvals (a timeout counts as denied), omp dialogs and secret
- * modals. Every card waits as one {@link OpenAsk} in `#open`, so a restart cut, the end of a turn, a click and a reply
+ * Puts cards to the owner and resolves on their answer: approvals (a timeout counts as denied) and omp dialogs. Every card waits as one {@link OpenAsk} in `#open`, so a restart cut, the end of a turn, a click and a reply
  * treat them alike; an approval's ledger row, where there is one, decides whether it may still be answered.
  */
 export class ApprovalBroker {
@@ -273,8 +250,6 @@ export class ApprovalBroker {
 	#cutEpoch = 0;
 	/** Cards whose expiry rewrite failed: retried on later sweeps, so a transient outage cannot leave a live-buttoned card behind. */
 	readonly #failedExpiry = new Set<{ ref: CardRef; message: OutboundMessage; attempts: number }>();
-	/** The `ask` labels the owner confirmed, the evidence the onboarding tool takes. */
-	readonly ownerClicks = new OwnerClicks(() => this.#clock.now());
 	#escalation: EscalationChannels = {};
 
 	constructor(options: ApprovalBrokerOptions) {
@@ -389,14 +364,14 @@ export class ApprovalBroker {
 
 	/** Registers `ask` until the returned release runs: its deadline and `signal` end it. */
 	#wait<R>(ask: OpenAsk<R>, timeoutMs: number, signal: AbortSignal | undefined): () => void {
-		this.#open.set(ask.key, ask);
+		this.#open.set(ask.id, ask);
 		const timer = this.#timers.set(() => ask.end("timeout"), timeoutMs);
 		const onAbort = () => ask.end("cancelled");
 		signal?.addEventListener("abort", onAbort, { once: true });
 		return () => {
 			this.#timers.clear(timer);
 			signal?.removeEventListener("abort", onAbort);
-			this.#open.delete(ask.key);
+			this.#open.delete(ask.id);
 		};
 	}
 
@@ -784,74 +759,9 @@ export class ApprovalBroker {
 		};
 	}
 
-	/**
-	 * Posts a button card whose press opens a secret-entry modal and waits for the typed value, so the secret never
-	 * touches chat. Resolves `undefined` when the origin's port has no modal wired (fail-closed: the caller cancels).
-	 * The received value is added to the redaction index unless `indexValue` is false, and a success counts as the
-	 * owner answering in the thread (`#ownerAnswered`). The card never shows the value, only its length.
-	 */
-	async requestSecret(
-		origin: ApprovalOrigin,
-		options: SecretModalOptions,
-		opts: SecretRequestOptions = {},
-	): Promise<SecretModalResult | undefined> {
-		const port = this.#port(origin.channel);
-		const modal = this.#try("secret_modal_request_failed", { channel: origin.channel }, () =>
-			port.requestSecretModal?.(options),
-		);
-		if (modal === undefined) return undefined;
-		const text = shownText(
-			opts.cardText ??
-				`🔒 ${options.title}\n아래 버튼을 눌러 모달에서 비밀값을 입력하세요. 비밀값을 채팅에 쓰지 마세요.`,
-			CARD_LIMIT,
-		);
-		const label = buttonLabel(opts.buttonLabel ?? "🔒 비밀 입력");
-		let posted: MessageRef;
-		try {
-			const buttons: ActionButton[] = [{ actionId: modal.customId, label, style: "primary" }];
-			posted = await port.post(targetOf(origin), { text, buttons });
-		} catch (error) {
-			modal.cancel();
-			throw error;
-		}
-		const ask = new OpenAsk<SecretModalResult>(
-			posted,
-			{ kind: "secret", origin, summary: text, tracked: opts.trackDialog !== false },
-			{ timeout: { ok: false, reason: "expired" }, cancelled: { ok: false, reason: "cancelled" } },
-			() => modal.cancel(),
-		);
-		const { at } = ask;
-		const ttlMs = Math.min(options.ttlMs ?? DEFAULT_SECRET_MODAL_TTL_MS, MAX_TIMER_DELAY_MS);
-		const release = this.#wait(ask, ttlMs, opts.signal);
-		if (opts.signal?.aborted === true) ask.end("cancelled");
-		modal.promise.then(
-			(typed) => ask.settle(typed),
-			(error) => {
-				this.#options.log.warn("secret_modal_failed", { ...at, error: String(error) });
-				ask.settle({ ok: false, reason: "cancelled" });
-			},
-		);
-		this.#try("secret_modal_on_posted_failed", { channel: at.channel }, () => opts.onPosted?.(posted));
-		const result = await ask.result;
-		release();
-		if (ask.cut) return { ok: false, reason: "cancelled" };
-		let line = !result.ok && result.reason === "expired" ? "⏱️ 시간 초과" : "🚫 취소됨";
-		if (result.ok) {
-			if (opts.indexValue !== false) indexSecretValue(result.value);
-			this.#ownerAnswered(origin);
-			line = `✅ 비밀값 수신 완료 (${result.value.length}자)`;
-		}
-		try {
-			await port.edit(posted, { text: line, buttons: [] });
-		} catch (error) {
-			this.#options.log.warn("secret_modal_card_edit_failed", { ...at, error: String(error) });
-		}
-		return result;
-	}
-
-	/** Choice and tracked secret cards of `originKey` still waiting for the owner (scoped to `opRef` when given). */
+	/** Choice cards of `originKey` still waiting for the owner (scoped to `opRef` when given). */
 	openDialogs(originKey: string, opRef?: string): number {
-		return this.#dialogsOf(originKey, opRef).filter((ask) => ask.info.tracked !== false).length;
+		return this.#dialogsOf(originKey, opRef).length;
 	}
 
 	#dialogsOf(originKey: string, opRef: string | undefined): AnyAsk[] {
@@ -881,7 +791,7 @@ export class ApprovalBroker {
 	 * A planned restart cut: every pending request's ledger row is expired (the next boot leaves its card alone), a later
 	 * click or reply is no longer taken as its answer (even when the row could not be expired) and its cards say
 	 * {@link RESTART_CUT_CARD_TEXT} without buttons; a card that cannot be edited gets the line as a reply in its thread
-	 * instead. The waiting tool calls stay open (a secret's modal is cancelled) — the restart ends them. Returns how many
+	 * instead. The waiting tool calls stay open — the restart ends them. Returns how many
 	 * requests were withdrawn.
 	 */
 	async cancelForRestart(): Promise<number> {
@@ -902,8 +812,6 @@ export class ApprovalBroker {
 				this.#expireRow(ask, now, "approval_cut_ledger_failed");
 				// Before the edit: an answer that arrives while it is in flight must not reach the dying turn.
 				if (kind === "choice") this.#open.delete(id);
-				// The modal's own end settles a cut secret.
-				if (kind === "secret") ask.onEnd();
 				const message =
 					kind === "approval" ? ledgerCard(ask.info.summary, note) : { text: RESTART_CUT_CARD_TEXT, buttons: [] };
 				for (const card of cards) if (epoch === this.#cutEpoch) await this.#cutCard(card, message);
@@ -931,19 +839,19 @@ export class ApprovalBroker {
 		}
 	}
 
-	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. A cut secret already ended as cancelled. */
+	/** A drain cancelled after a cut settles every cut wait still open as a timeout: its turn proceeds as denied at once (no 30-minute wait on a buttonless card) and the card shows the timeout line instead of the restart-cancelled text. */
 	settleCutWaits(): void {
 		this.#cutEpoch += 1;
 		for (const ask of byKind(this.#cut)) {
-			ask.cut = ask.info.kind === "secret";
+			ask.cut = false;
 			ask.end("timeout");
 		}
 		this.#cut.clear();
 	}
 
 	/**
-	 * Synchronously withdraws every pending approval, choice card, secret dialog and held input owned strictly by
-	 * `(originKey, opRef)`. Cards without an `opRef` (standalone `!secret`) or belonging to another turn stay open.
+	 * Synchronously withdraws every pending approval, choice card and held input owned strictly by
+	 * `(originKey, opRef)`. Cards without an `opRef` or belonging to another turn stay open.
 	 */
 	withdrawForTurn(originKey: string, opRef: string, reason = "turn_ended"): number {
 		const now = this.#clock.now();
@@ -951,7 +859,7 @@ export class ApprovalBroker {
 		for (const ask of byKind(this.#open.values())) {
 			const { origin } = ask.info;
 			if (origin?.originKey !== originKey || origin.opRef !== opRef || !ask.open) continue;
-			this.#open.delete(ask.key);
+			this.#open.delete(ask.id);
 			this.#expireRow(ask, now, "approval_withdraw_ledger_failed");
 			ask.end("cancelled");
 			count += 1;

@@ -24,7 +24,7 @@ export type OriginSettings = Pick<OriginRow, "model" | "thinking">;
  * The inbound ledger. `sending` is written right before a prompt or steer; `uncertain` parks an input that may already
  * have reached the omp child. A ledger without either is rebuilt (`db-sending.ts`).
  */
-export const INBOUND_COLUMNS = {
+const INBOUND_COLUMNS = {
 	inboundId: col<number>("INTEGER PRIMARY KEY AUTOINCREMENT"),
 	platformMessageId: col<string>("TEXT NOT NULL UNIQUE"),
 	originKey: col<string>("TEXT NOT NULL REFERENCES origins(origin_key)"),
@@ -105,17 +105,6 @@ export interface RecallCandidate {
 	/** First 1200 characters of the message or answer. */
 	text: string;
 	opRef: string | null;
-}
-
-/** One prompt a worker took; `host` null = the local machine. */
-export interface WorkerPromptInput {
-	host: string | null;
-	agent: string;
-	/** start: a new agent (a resume that starts one too) · followup: a prompt to a running one · remind: the sweep's nudge. */
-	kind: "start" | "followup" | "remind";
-	/** The prompt as sent; only its masked preview is stored. */
-	text: string;
-	originKey: string | null;
 }
 
 /**

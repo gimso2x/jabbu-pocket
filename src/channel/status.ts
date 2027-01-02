@@ -9,7 +9,7 @@ import { parseThreadRef, TOP_LEVEL_TS } from "../core/normalize";
 import type { Logger } from "../log";
 import type { FinalOutcome } from "./text";
 import { errorText, FINAL_MARKS, formatElapsed, formatFooter, runningStatusText } from "./text";
-import type { AdapterClock, FateOf, RowFate, StatusStart } from "./types";
+import type { AdapterClock, FateOf, RowFate } from "./types";
 
 /** One message the turn's 👀 sits on (and the final mark lands on): channel + message id. */
 export interface StatusTarget {
@@ -152,14 +152,13 @@ export class StatusTracker {
 	 * Registers the thread synchronously (before any await) so a delivery that finishes it while the 👀 / status
 	 * message are still in flight finds the entry and waits for `setup`. A previous turn still finishing its cleanup
 	 * keeps retrying on its own (tick): its entry retires instead of being lost under the new one. Beside a running
-	 * status, or for a message whose status comes `"later"`, only the 👀 is kept: `turnStarted` opens the message's own
-	 * status once its turn starts, and `finish` ends it.
+	 * status only the 👀 is kept: `turnStarted` opens the message's own status once its turn starts, and `finish` ends it.
 	 */
 	begin(
 		threadRef: string,
 		originKey: string,
 		input: JoinedMessage & {
-			showStatus: StatusStart;
+			showStatus: boolean;
 			/** The message's inbound row id; absent: the reacted message's own `<channel>:<message id>`. */
 			rowId?: string;
 		},
@@ -168,7 +167,7 @@ export class StatusTracker {
 		const rowId = input.rowId ?? `${input.reaction.channelId}:${input.reaction.messageId}`;
 		const existing = this.#statuses.get(key);
 		const beside = existing !== undefined && existing.final === undefined && this.#started.get(key) !== rowId;
-		if (beside || input.showStatus === "later") {
+		if (beside) {
 			const joined = this.#joined.get(key) ?? new Map<string, JoinedMessage>();
 			joined.set(rowId, input);
 			this.#joined.set(key, joined);

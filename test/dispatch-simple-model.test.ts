@@ -34,7 +34,7 @@ describe("the simple dispatch runs on the conversation's model and thinking", ()
 			clock: { now: () => 1_000 },
 			log: { info() {}, warn() {}, error() {} },
 		} as unknown as DaemonContext;
-		const tool = dispatchToolOf(ctx, ORIGIN)(async () => "denied");
+		const tool = dispatchToolOf(ctx, ORIGIN);
 		return async () => {
 			const argv = (await tool.execute({ task: "요약해 줘" }, { signal: new AbortController().signal })).split("\n");
 			expect(argv).toContain("요약해 줘");

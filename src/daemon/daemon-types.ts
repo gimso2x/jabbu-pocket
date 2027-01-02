@@ -73,7 +73,7 @@ export interface DaemonOptions {
 	restart?: Partial<Pick<RestartLauncherDeps, "run" | "isAlive" | "isExecutable" | "pathEnv" | "repoDir">>;
 	/** The new-release notice's checkout, PATH and git runner; absent (tests) = no check and no request (`releaseNotice`). */
 	releaseCheck?: ReleaseCheckDeps;
-	/** Test seam for the quota gate's `omp usage` command execution. */
+	/** Test seam for the agy login check's `agy -p /usage` command execution. */
 	usageLimitsRun?: ProcessRunner;
 	/** Live `agy` account pool status when `agent: "agy"` uses an account pool. */
 	agyStatus?: () => AgyAccountsStatus | undefined;

@@ -20,7 +20,6 @@ import {
 import { chatText, unmention } from "./chat-text";
 import { laneChecksOf } from "./checker";
 import type { LaneCore } from "./core";
-import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
 import { neverRejects, removalRefusal } from "./land";
 import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
@@ -33,6 +32,7 @@ import type { LaneStartInput } from "./manager-reservations";
 import { pauseButton, slugify, splitModelThinking } from "./manager-text";
 import { archiveThreadOf, postInThread } from "./manager-thread-io";
 import { ownerOriginBlock } from "./owner-origin";
+import { planLocations } from "./plan-locations";
 import { defaultPrTools, resolveExternalPr } from "./pr";
 import { supersedeLaneReservations } from "./reservation-supersede";
 import { applyRiskFloor } from "./risk-floor";
@@ -44,7 +44,6 @@ import { buildLanePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
 import { defaultGit } from "./verify";
 import { resolveWorkerTier } from "./worker-tier";
-import { skipExhaustedWorkerTier } from "./worker-tier-quota";
 import { laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
 function uniqueName(core: LaneCore, base: string): string {
@@ -78,21 +77,15 @@ export async function startLane(
 	const givenReason = tierReason === undefined ? "" : redact(oneLine(tierReason));
 	// Topic keywords put a floor under the class (raise only); `startNote` tells the starter.
 	const floored = applyRiskFloor(risk, [title, fullBrief]);
-	// The tier follows the final risk (floor applied; an unrated lane counts as DEFAULT_LANE_RISK); a held provider
-	// moves a default tier to another configured one.
+	// The tier follows the final risk (floor applied; an unrated lane counts as DEFAULT_LANE_RISK).
 	const requested = {
 		tier: requestedTier,
 		tierReason: givenReason !== "" ? givenReason : requestedTier === undefined ? `위험 ${floored.risk} 기본` : "요청",
 	};
-	const worker = skipExhaustedWorkerTier(resolveWorkerTier(floored.risk, requested, models), {
-		risk: floored.risk,
-		explicit: requestedTier !== undefined,
-		models,
-		refusal: core.deps.quotaRefusal,
-	});
+	const worker = resolveWorkerTier(floored.risk, requested, models);
 	const model = splitModelThinking(worker.model);
 	const cwd = startDir(input.cwd);
-	// Both checks run before the gate's await: a concurrent start of the same key sees the registration.
+	// Both checks run before the first await: a concurrent start of the same key sees the registration.
 	if (input.reuseOpen === true && input.parentOrigin !== undefined) {
 		const open = findReusableOpenLane(store.listLanes(), input.parentOrigin, title, titleHash, cwd);
 		if (open !== undefined) {
@@ -107,12 +100,8 @@ export async function startLane(
 	core.starts.keys.add(startKey);
 	const borrowed = claimBorrowedThread(input, core.starts.threads, core.deps.store);
 	try {
-		// A lane brief reaches an unattended worker: the handoff risk scan gates it first (a reuse sends none).
-		const gateSuffix = await (require("./brief-gate") as typeof import("./brief-gate")).gateLaneBrief(core.deps, {
-			...input,
-			cwd,
-			acceptance,
-		});
+		// A lane brief reaches an unattended worker: the owner's deny list gates it first (a reuse sends none).
+		(require("./brief-gate") as typeof import("./brief-gate")).gateLaneBrief(core.deps, { ...input, acceptance });
 		const found = await resolveLaneRepo(cwd);
 		if (!found.ok) throw new LaneInputError(found.problem);
 		const { repo, baseBranch, sub } = found.value;
@@ -124,8 +113,7 @@ export async function startLane(
 			(await core.deps.hostSessions?.releaseStandby?.()) === true
 		)
 			capacity = startCapacity(core.deps.hostLoad, [disk], core.deps.hostSessions);
-		const quotaHold = core.deps.quotaRefusal?.(model?.model);
-		const refusals = [...capacity.refusals, ...(quotaHold === undefined ? [] : [quotaHold])];
+		const { refusals } = capacity;
 		// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card (no approver → refused).
 		if (refusals.length > 0 && !(await confirmLaneForce(core.deps, input, refusals))) {
 			log.warn("lane_start_refused_capacity", { channel: input.channel, repo, refusals: [...refusals] });
@@ -280,7 +268,6 @@ export async function startLane(
 		const unchecked = expectsCheck(lane.meta.risk) && laneChecksOf(lane.meta.acceptance ?? []).length === 0;
 		const notes = [
 			floored.note,
-			gateSuffix === "" ? undefined : gateSuffix.trim(),
 			worker.note,
 			capacity.warning,
 			briefCut ? cutNote : undefined,

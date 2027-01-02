@@ -84,6 +84,5 @@ export interface AgentRuntime {
 	readBootVersion(config: JabbuConfig, log: Logger): Promise<string>;
 	assertRunnable(config: JabbuConfig, version: string): Promise<void>;
 	runDoctorChecks(config: JabbuConfig, report: DoctorReportFn, warn: DoctorWarnFn): Promise<void>;
-	resolveDefaultProvider(provider: string | undefined): string | undefined;
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver;
 }

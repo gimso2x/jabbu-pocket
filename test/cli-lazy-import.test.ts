@@ -128,7 +128,7 @@ describe("Store modules register the ledgers themselves", () => {
 		const url = pathToFileURL(join(repo, "src/daemon/daemon-store.ts")).href;
 		await runScript(
 			`const { DaemonStore } = await import(${JSON.stringify(url)});
-new DaemonStore(${JSON.stringify(join(dir, "daemon.db"))}, { now: () => 1_000 }, () => {}, () => {}, { debug() {}, info() {}, warn() {}, error() {} }, {}, "Asia/Seoul").close();`,
+new DaemonStore(${JSON.stringify(join(dir, "daemon.db"))}, { now: () => 1_000 }, () => {}, () => {}, { debug() {}, info() {}, warn() {}, error() {} }, {}).close();`,
 		);
 	});
 

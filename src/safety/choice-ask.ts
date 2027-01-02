@@ -77,7 +77,6 @@ function askItem(question: OmpAskQuestion, index: number, many: boolean): Item<A
 			const answer = textAnswer(reply);
 			return answer === undefined || answer.customInput !== undefined;
 		},
-		confirmed: ({ selectedOptions, customInput }) => (customInput === undefined ? selectedOptions : []),
 	};
 }
 

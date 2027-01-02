@@ -100,8 +100,6 @@ class Rig {
 	readonly drivers: FakeOmpDriver[] = [];
 	readonly warnings: Array<{ threadRef: string; text: string }> = [];
 	readonly refused = new Set<string>();
-	/** Called with the quota-judged model; a reason holds the turn. */
-	quota: () => string | undefined = () => undefined;
 	/** Set: `switchSession` waits here after `switching` resolved. */
 	switchGate: Promise<void> | undefined;
 	readonly switching = Promise.withResolvers<void>();
@@ -121,7 +119,6 @@ class Rig {
 			log: createLogger({ sink: () => {}, clock: this.clock, redact }),
 			statusProvider: () => "status: ok",
 			presets: () => ({ alpha: { model: "fake/alpha" } }),
-			quotaHoldReason: () => this.quota(),
 			onTurnWarning: ({ threadRef, text }) => this.warnings.push({ threadRef, text }),
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: this.sessions, holdTurns: true });
@@ -317,19 +314,6 @@ describe("a !model chosen while a turn runs", () => {
 		expect(rig.state(next)).toBe("dispatched");
 		expect((await rig.driver().state()).model).toBe("fake/alpha");
 		expect(rig.models()).not.toContain("setModel:fake/beta");
-	});
-
-	test("leaves the old provider's quota hold after a restart; without a choice the hold stays", async () => {
-		await rig.say("긴 작업");
-		await rig.answer("!model beta");
-		await rig.restart();
-		rig.quota = () => (rig.pin() === "fake/beta" ? undefined : "한도");
-		const next = await rig.say("다음 작업");
-		expect(rig.state(next)).toBe("dispatched");
-		expect(rig.pin()).toBe("fake/beta");
-		await rig.endTurn();
-		rig.quota = () => "한도";
-		expect(rig.state(await rig.say("또 다음"))).toBe("pending");
 	});
 });
 

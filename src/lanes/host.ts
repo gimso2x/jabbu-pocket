@@ -18,8 +18,6 @@ type HostResult<T> = { ok: true; value: T } | { ok: false; error: string; determ
 const GIT_TIMEOUT_MS = 60_000;
 /** A full object name (sha1 or sha256) as `rev-parse` and `log --format=%H` print it. */
 export const FULL_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-/** ssh's own failure code (connection, auth). */
-export const SSH_FAILURE = 255;
 
 /** File and git operations of a lane on the bot's own machine. */
 export interface LaneHostOps {
@@ -68,10 +66,6 @@ interface LaneHostOptions {
 /** Seconds a `[check:]` run may wait for the heavy-run lock beyond its own timeout: expiry then always ends as `timedOut`. */
 const HEAVY_RUN_WAIT_SLACK_S = 60;
 const HEAVY_RUN = "scripts/heavy-run";
-
-export function sshCommand(sshTarget: string, remote: string[]): string[] {
-	return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--", sshTarget, ...remote];
-}
 
 function assertPath(...paths: string[]): void {
 	for (const path of paths)

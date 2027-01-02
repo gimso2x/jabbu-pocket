@@ -1,8 +1,23 @@
-import { isRecord } from "../omp/type-guards";
-import { mergeResetCredits, parseResetCredits, type UsageLimit, type UsageResetCredits } from "../omp/usage-json";
-import { usedPercentOfLimit } from "../ops/quota-gate";
+import { isRecord, num } from "../omp/type-guards";
+import { mergeResetCredits, parseResetCredits, type UsageResetCredits } from "../omp/usage-json";
 import type { UsageRow } from "../ops/usage-limits-agy";
 import { clampPct } from "../ops/usage-limits-agy";
+
+/** Used percent (0..100) of one `amount` of `omp usage --json`; undefined when it cannot be computed. */
+function usedPercent(amount: Record<string, unknown>): number | undefined {
+	// What is spent: the used figure, else the whole less what remains.
+	const spent = (used: unknown, remaining: unknown, whole: number): number | undefined => {
+		const left = num(remaining);
+		return num(used) ?? (left === undefined ? undefined : whole - left);
+	};
+	const byFraction = spent(amount.usedFraction, amount.remainingFraction, 1);
+	if (byFraction !== undefined) return clampPct(byFraction * 100);
+	const whole = num(amount.limit) ?? 0;
+	const ofLimit = whole > 0 ? spent(amount.used, amount.remaining, whole) : undefined;
+	if (ofLimit !== undefined) return clampPct((ofLimit / whole) * 100);
+	const percent = amount.unit === "percent" ? spent(amount.used, amount.remaining, 100) : undefined;
+	return percent === undefined ? undefined : clampPct(percent);
+}
 
 /** Weekly `window.id`s: `7d` is Anthropic's, `1w` Zai's (2026-11-16 `omp usage --json`). */
 const WEEKLY_IDS: Record<string, true> = { weekly: true, "7d": true, "1w": true };
@@ -10,7 +25,7 @@ const WEEKLY_IDS: Record<string, true> = { weekly: true, "7d": true, "1w": true 
 /**
  * `omp usage --json` rows of every report (one provider per command), or the path of the first mismatching field.
  * `window.id` `5h` is the five-hour window, {@link WEEKLY_IDS} the weekly one, anything else `other`; a limit with
- * no `window` is a cap with no reset window (the canonical parser and the gate both accept it), so it reads as
+ * no `window` is a cap with no reset window, so it reads as
  * `other` with the limit label instead of blanking the provider's card. A present window still requires an `id`.
  */
 export function parseOmp(value: unknown): UsageRow[] | string {
@@ -24,9 +39,7 @@ export function parseOmp(value: unknown): UsageRow[] | string {
 			// A limit with no window is a cap with no reset window: read it as `other`, labelled as omp wrote it.
 			const window = limit.window === undefined ? { id: "other", label: limit.label } : limit.window;
 			if (!isRecord(window) || typeof window.id !== "string") return `${at}.window.id`;
-			const usedPct = isRecord(limit.amount)
-				? usedPercentOfLimit({ label: limit.label, amount: limit.amount as UsageLimit["amount"] })
-				: undefined;
+			const usedPct = isRecord(limit.amount) ? usedPercent(limit.amount) : undefined;
 			if (usedPct === undefined) return `${at}.amount`;
 			if (window.resetsAt !== undefined && (typeof window.resetsAt !== "number" || !Number.isFinite(window.resetsAt))) {
 				return `${at}.window.resetsAt`;

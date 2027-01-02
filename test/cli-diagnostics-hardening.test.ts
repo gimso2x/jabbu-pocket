@@ -231,7 +231,7 @@ describe("a home path with a newline", () => {
 		chmodSync(odd, 0o700);
 	};
 
-	for (const args of [["gc"], ["status"], ["backup"], ["onboarding"], ["deliveries", "list"]]) {
+	for (const args of [["gc"], ["status"], ["backup"], ["deliveries", "list"]]) {
 		test(`${args.join(" ")} without a ledger prints one line`, async () => {
 			mkdirSync(odd, { mode: 0o700 });
 			const run = await cli(args, odd);

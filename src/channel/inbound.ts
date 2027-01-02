@@ -5,7 +5,7 @@ import { parseThreadRef, THREAD_LINK_PREFIX, withFiles } from "../core/normalize
 import { parseCommand } from "../core/types";
 import type { Logger } from "../log";
 import { errorFields, errorText, withoutRedeliveredMark } from "./text";
-import type { CoreSink, InboundMessage, IngestOutcome, PeerInboundMessage, StatusStart } from "./types";
+import type { CoreSink, InboundMessage, IngestOutcome, PeerInboundMessage } from "./types";
 
 /** Posted once in a thread whose peer-input cap was hit; mentions no bot. */
 export const PEER_HOP_NOTICE = "피어 대화 상한에 닿았습니다. 이어 가려면 오너가 말해 주세요.";
@@ -75,7 +75,7 @@ export async function settleCardReply(
 	log: Logger,
 	reply: { threadRef: string; platformMessageId: string; text: string; injected: boolean },
 	collect: (() => Promise<string[]>) | undefined,
-	begin: (threadRef: string, originKey: string, showStatus: StatusStart) => Promise<void>,
+	begin: (threadRef: string, originKey: string, showStatus: boolean) => Promise<void>,
 	asked: {
 		gone: (threadRef: string, originKey: string) => Promise<boolean>;
 		notice: (text: string) => Promise<unknown>;
@@ -115,7 +115,7 @@ export async function recordInbound(
 	core: CoreSink,
 	log: Logger,
 	inbound: InboundMessage,
-	begin: (thread: { channel: string; threadTs: string }, showStatus: StatusStart, originKey: string) => Promise<void>,
+	begin: (thread: { channel: string; threadTs: string }, showStatus: boolean, originKey: string) => Promise<void>,
 ): Promise<IngestOutcome> {
 	const outcome = await core.onInbound(inbound);
 	if (outcome?.duplicate) return duplicate(log, inbound.platformMessageId);
@@ -125,7 +125,7 @@ export async function recordInbound(
 	if (parsed !== undefined && (!held || core.isDraining?.() === true)) {
 		const originKey = core.inboundOrigin?.(inbound.platformMessageId) ?? inbound.originKey;
 		const isTurn = !held && (parseCommand(inbound.text)?.kind ?? "followup") === "followup";
-		await begin(parsed, isTurn && outcome?.held === "quota" ? "later" : isTurn, originKey);
+		await begin(parsed, isTurn, originKey);
 	}
 	return "recorded";
 }

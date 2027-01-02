@@ -2,7 +2,7 @@ import { type CommandKind, isHomeCommand, parseCommand } from "../core/types";
 import type { LaneLand, LaneMeta } from "../store/lane-meta";
 import type { LaneRow } from "../store/lane-rows";
 
-/** `autoLandHeld` values: auto-merge skips the lane, the owner's `머지` still lands it (integrity refusal, checks timed out twice, failed checks closed by `닫아`, owner pause). */
+/** `autoLandHeld` values: auto-merge skips the lane, the owner's `머지` still lands it (checks timed out twice, failed checks closed by `닫아`, owner pause). `INTEGRITY_APPROVED` is only read: a lane an older release closed and has not merged yet still holds it. */
 export const INTEGRITY_APPROVED = "무결성 승인";
 export const INCONCLUSIVE_APPROVED = "확인 불가 승인";
 export const OWNER_ACCEPTED = "오너 수락";
@@ -33,7 +33,6 @@ const COMMAND_ANSWERS: Record<CommandKind | "removed", boolean | RegExp> = {
 	queue: /^retry\s+\d+$/,
 	council: false,
 	repair: false,
-	secret: false,
 	preset: false,
 	restart: false,
 	help: false,

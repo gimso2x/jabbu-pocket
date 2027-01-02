@@ -22,14 +22,13 @@ export const INTERNAL_ENV: Record<string, string> = {
 	JABBU_BUN: "환경변수가 아니라 `safety/prompt.ts`의 상수(실행 중인 bun 경로)",
 	JABBU_MAIN: "환경변수가 아니라 `safety/prompt.ts`의 상수(`main.ts` 경로)",
 	JABBU_BUN_FLAGS: "환경변수가 아니라 `safety/prompt.ts`의 상수(`--no-env-file --config=/dev/null` 인자)",
-	JABBU_RUNNER__: "ssh-omp 원격 러너를 올리는 heredoc 구분자(`dispatch/ssh-omp-runtime.ts`)",
 	JABBU_HEAVY_RUN_DIR: "시험 전용: heavy-run 잠금 디렉터리를 옮김(`heavy-run.ts`)",
 	JABBU_SWEEP_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/run.ts`)",
 	JABBU_WATCHDOG_STALL_MS: "`JABBU_TEST_HOOKS=1`일 때만 읽는 시험 훅(`daemon/watchdog.ts`)",
 };
 
 /** 하위 키가 한 행·한 절에 모여 설명되는 설정 루트: 이 아래 속성 이름은 전부 문서에 있어야 한다. */
-export const SUBKEY_ROOTS = ["dispatchHosts", "dispatchPool", "council", "morningBrief", "agyAccounts"];
+export const SUBKEY_ROOTS = ["council", "morningBrief", "agyAccounts"];
 
 /** README의 `N개 건강 게이트`는 `check-doc-drift.ts`의 게이트 검사가 이미 본다. */
 const HEALTH_GATES = /(\d+)개 건강 게이트/;

@@ -20,14 +20,14 @@ describe("a monitor's fresh session while a fire is still waiting", () => {
 	let drivers: FakeOmpDriver[];
 	let monitorId: string;
 	let key: string;
-	let hold: string | undefined;
+	let held: boolean;
 
 	beforeEach(() => {
 		const dir = tempDir("jabbu-roll-pending-");
 		clock = new FakeClock();
 		store = openBotStore(join(dir, "jabbu.db"), clock);
 		drivers = [];
-		hold = undefined;
+		held = false;
 		const sessions = new FakeSessionStore();
 		router = new OriginRouter({
 			store,
@@ -36,7 +36,7 @@ describe("a monitor's fresh session while a fire is still waiting", () => {
 			log: createLogger({ sink: () => undefined, clock, redact }),
 			sessionsRoot: join(dir, "sessions"),
 			statusProvider: () => "ok",
-			quotaHoldReason: () => hold,
+			isHeld: () => held,
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true });
 				drivers.push(driver);
@@ -65,7 +65,7 @@ describe("a monitor's fresh session while a fire is still waiting", () => {
 	const epoch = (): number | undefined => store.getOrigin(key)?.epoch;
 
 	test("keeps the waiting row and its epoch", async () => {
-		hold = "quota";
+		held = true;
 		await fire("held");
 		clock.advance(HOUR);
 		expect(await router.mailbox(key).newEpochIfIdle()).toBe(false);
@@ -74,7 +74,7 @@ describe("a monitor's fresh session while a fire is still waiting", () => {
 	});
 
 	test("rolls once the oldest waiting row is more than an hour old", async () => {
-		hold = "quota";
+		held = true;
 		await fire("old");
 		clock.advance(HOUR);
 		await fire("young");
@@ -99,7 +99,7 @@ describe("a monitor's fresh session while a fire is still waiting", () => {
 	});
 
 	test("the size roller waits for the waiting row, then rolls at a later tick", async () => {
-		hold = "quota";
+		held = true;
 		await fire("held");
 		const sessionDir = store.getOrigin(key)?.sessionDir ?? "";
 		mkdirSync(sessionDir, { recursive: true });

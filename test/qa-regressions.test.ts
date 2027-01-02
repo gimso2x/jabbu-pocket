@@ -11,7 +11,6 @@ import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace } from "../src/dashboard/trace";
 import { parseOmp } from "../src/dashboard/usage-limits";
 import { realProcessRunner } from "../src/dispatch/omp";
-import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { parseSignal, runSignal, SignalSyntaxError } from "../src/lanes/signals";
 import type { GitRunner } from "../src/lanes/verify";
 import { resolveLaneRepo } from "../src/lanes/worktree";
@@ -338,36 +337,6 @@ describe("qa50b-lane-m", () => {
 		const found = await resolveLaneRepo(top, git);
 		expect(found.ok).toBe(false);
 		expect(found.ok === false && found.problem).toContain("서브모듈");
-	});
-
-	test("guard.ts → guard.ts.bak dropping a throw line is a guard deletion", () => {
-		const diff = [
-			"diff --git a/src/guard.ts b/src/guard.ts.bak",
-			"similarity index 80%",
-			"rename from src/guard.ts",
-			"rename to src/guard.ts.bak",
-			"--- a/src/guard.ts",
-			"+++ b/src/guard.ts.bak",
-			"@@ -2 +1,0 @@",
-			'-\tif (!allowed) throw new Error("permission denied");',
-			"",
-		].join("\n");
-		const refusals = classifyLaneCompletion({ summary: "", diff });
-		expect(refusals.map((r) => r.category)).toContain("guard_deletion_without_adversarial_regression");
-	});
-
-	test("lines added to the non-code new name are still exempt", () => {
-		const diff = [
-			"diff --git a/notes.ts b/notes.md",
-			"rename from notes.ts",
-			"rename to notes.md",
-			"--- a/notes.ts",
-			"+++ b/notes.md",
-			"@@ -1,0 +2 @@",
-			"+TODO: write more",
-			"",
-		].join("\n");
-		expect(classifyLaneCompletion({ summary: "", diff })).toEqual([]);
 	});
 
 	test("__proto__ and constructor are missing fields, a real field still matches", async () => {
@@ -716,7 +685,7 @@ describe("r27-i18n-f2", () => {
 	}
 
 	test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
-		const cases = ["omp trial", "monitors list", "quota status", "quota lift", "lanes watch"];
+		const cases = ["omp trial", "monitors list", "agy unblock", "lanes watch"];
 		const runs = cases.map((c) => {
 			const args = [...c.split(" "), "--help"];
 			return runMain(home.dir, args).then((run) => ({ args, command: args[0] ?? "", run }));
@@ -740,7 +709,7 @@ describe("r27-i18n-f2", () => {
 	});
 
 	test("unknown group subcommands are one line instead of a usage dump", async () => {
-		const groups = ["quota", "monitors", "lanes", "deliveries", "units"];
+		const groups = ["agy", "monitors", "lanes", "deliveries", "units"];
 		const runs = groups.map((group) => {
 			const expected = `${group}: unknown subcommand --bogus (jabbu-pocket --help)\n`;
 			return runMain(home.dir, [group, "--bogus"]).then((run) => ({ args: [group, "--bogus"], expected, run }));
@@ -760,7 +729,7 @@ describe("r27-i18n-f2", () => {
 
 	test("a bare group with no subcommand still prints usage", async () => {
 		const cases: Array<[string, string, number]> = [
-			["quota", "usage: jabbu-pocket quota", 2],
+			["agy", "usage: jabbu-pocket agy", 2],
 			["monitors", "usage: jabbu-pocket monitors", 2],
 			["lanes", "usage: jabbu-pocket lanes", 0],
 			["deliveries", "usage: jabbu-pocket deliveries", 2],

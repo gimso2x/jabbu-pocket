@@ -1,11 +1,10 @@
 import { cutCodePointSafe } from "../channel/text";
-import { parseThreadRef, TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
-import { parseChatOrigin, platformOfConversationId } from "../core/origin-key";
+import { TOP_LEVEL_TS, threadRefOf } from "../core/normalize";
+import { parseChatOrigin } from "../core/origin-key";
 import { redact } from "../redact";
 import type { FollowupCloseReason } from "../store/followups";
 import type { DaemonContext } from "./daemon-context";
 import { settleThreads } from "./daemon-notify";
-import type { DaemonStore } from "./daemon-store";
 import { armTimer, listTimers } from "./daemon-timers";
 
 /** Default and upper bound of `followup arm --ttl-min`. */
@@ -112,23 +111,8 @@ export async function closeFollowupOnIngest(ctx: DaemonContext, id: number | und
 }
 
 /**
- * The conversations a message of `threadRef` talks to: its thread's own session when there is one, else the DM or the
- * channel body. A lane thread has no chat conversation of its own, and never stands for its channel.
- */
-function conversationsOf(store: DaemonStore, threadRef: string): string[] {
-	const ref = parseThreadRef(threadRef);
-	const platform = ref === undefined ? undefined : platformOfConversationId(ref.channel);
-	if (ref === undefined || platform === undefined) return [];
-	const bases = [`${platform}/dm/${ref.channel}`, `${platform}/ch/${ref.channel}`];
-	const threads = bases.map((base) => `${base}/t/${ref.threadTs}`).filter((key) => store.getOrigin(key) !== undefined);
-	if (threads.length > 0) return threads;
-	return store.getLaneByThread(threadRef) === undefined ? bases : [];
-}
-
-/**
- * `/new` and `!stop` end the thread's waiting: every open wait row of it closes (timers survive), and so does every
- * unfinished promise of its conversation, so no wake reopens what the owner ended. `receivedAt` (a command run after
- * it was received, e.g. one a restart drain held): only rows registered at or before it close.
+ * `/new` and `!stop` end the thread's waiting: every open wait row of it closes (timers survive). `receivedAt` (a
+ * command run after it was received, e.g. one a restart drain held): only rows registered at or before it close.
  */
 export function closeThreadFollowups(
 	ctx: DaemonContext,
@@ -139,8 +123,5 @@ export function closeThreadFollowups(
 	const store = ctx.store;
 	if (store === undefined) return;
 	const now = ctx.clock.now();
-	const conversations = conversationsOf(store, threadRef);
-	for (const { id, origin } of store.promises.closeOrigins(conversations, "origin_reset", now, receivedAt))
-		ctx.log.info("promise_closed", { id, origin, reason: "origin_reset" });
 	if (store.followups.closeThread(threadRef, reason, now, receivedAt).length > 0) void settleThreads(ctx, [threadRef]);
 }

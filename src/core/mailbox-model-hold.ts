@@ -54,11 +54,6 @@ export function sameModelBase(expected: string, active: string): boolean {
 	return wantAt === -1 || gotAt === -1 || want.slice(wantAt) === got.slice(gotAt);
 }
 
-/** The last `provider/id` a child of `originKey` reported for a chosen model written without its provider. */
-export function seenModelCursorKey(originKey: string): string {
-	return `model_seen:${originKey}`;
-}
-
 function oneLine(text: string | undefined): string {
 	const flat = redact(text ?? "")
 		.replace(/\s+/g, " ")
@@ -177,33 +172,23 @@ export class ModelHold {
 		return expectedOriginSettings(this.#deps, this.#deps.store.getOrigin(this.#deps.originKey)).model;
 	}
 
-	/** Remembers the model in use; one the owner chose without naming its provider is kept for the limit hold. */
-	#see(active: string): void {
-		this.#active = active;
-		const { store, originKey } = this.#deps;
-		const chosen = this.#choice();
-		if (chosen === undefined || chosen.includes("/") || !sameModelBase(chosen, active)) return;
-		const key = seenModelCursorKey(originKey);
-		if (store.getCursor(key) !== active) store.setCursor(key, active);
-	}
-
 	/** The child just opened: `active` is the model it reports after the chat-chosen settings were applied. */
 	observeOpen(active: string | undefined): void {
 		this.#active = undefined;
 		this.#chosen = this.#choice();
-		if (active !== undefined) this.#see(active);
+		if (active !== undefined) this.#active = active;
 		this.#explained = undefined;
 		this.#restoreAbandoned = false;
 	}
 
 	/** The actual model reported by a turn-start read: remembers it without touching a held or explained state. */
 	observeActive(model: string): void {
-		this.#see(model);
+		this.#active = model;
 	}
 
 	/** A `!model` choice (or a refusal restore) took effect: the actual model is `model` and nothing explains a difference. */
 	observeApplied(model: string): void {
-		this.#see(model);
+		this.#active = model;
 		this.#explained = undefined;
 		this.#restoreAbandoned = false;
 	}
@@ -248,7 +233,7 @@ export class ModelHold {
 		if (event.type !== "retry_fallback_applied" || typeof event.to !== "string") return;
 		if (typeof event.role === "string" && NON_SESSION_ROLES.has(event.role)) return;
 		const text = (value: unknown): string | undefined => (typeof value === "string" ? value : undefined);
-		this.#see(event.to);
+		this.#active = event.to;
 		this.#explained = { from: text(event.from), to: event.to, reason: text(event.reason) };
 		this.#fallbackChosen = this.#chosen;
 		// A refusal fallback is restored before the next turn: told only if it is still in place at `check`.

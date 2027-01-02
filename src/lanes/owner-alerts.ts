@@ -84,7 +84,7 @@ export function formatLaneOwnerAlert(input: LaneOwnerAlertInput): string {
 		return `🚨 「${title}」 작업이 반복해서 실패해 멈춤 확인이 필요합니다(${summary}). 스레드를 확인하거나 아래 버튼으로 중단해 주세요.`;
 	}
 	const info = classifyFailure(input.detail ?? "");
-	const reset = info.resetAt === undefined ? "" : ` (${formatResetHint(info.resetAt)} 재개 예정)`;
+	const reset = info.resetAt === undefined ? "" : ` (${formatResetHint(info.resetAt)} 한도 풀림)`;
 	const model = input.model ? ` \`${input.model}\`` : "";
 	return `⚠️ 「${title}」 작업이${model} 사용량 한도에 걸렸습니다${reset}. 한도가 풀릴 때까지 대기하거나 다른 모델로 전환해 주세요.`;
 }

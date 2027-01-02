@@ -1,18 +1,13 @@
-import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { remoteSshArgv } from "../src/core/remote-shell";
 import { dispatchEnv, realProcessRunner, remoteShellQuote, runOmpPrint } from "../src/dispatch/omp";
 import { buildDispatchTool, type DispatchToolDeps, LONG_WORK_ROUTE } from "../src/dispatch/tool";
 import { buildWorkStartTool } from "../src/lanes/tools";
 import { hostedOmpOverlayPath } from "../src/omp/hosted-overlay";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
-import type { ApprovalDetail, ApprovalResult } from "../src/safety/approval";
-import { HANDOFF_SCAN_BYTES } from "../src/safety/handoff-risk";
 import { buildFloorsPrompt, spawnSystemPrompt } from "../src/safety/prompt";
-import { openStore } from "../src/store/db";
 import { aliveNotZombie as alive, killIfAlive } from "./helpers/process-wait";
 import { inlinePromptFile } from "./helpers/prompt-file";
 import { within } from "./helpers/within";
@@ -35,71 +30,6 @@ const buildTool = (over: Partial<DispatchToolDeps> = {}) =>
 		run: async () => exit0("{}"),
 		...over,
 	});
-
-/** Inverse of remoteShellQuote: what the remote POSIX shell makes of one single-quoted word (bare words pass through). */
-function unquoteRemote(word: string): string {
-	return word.startsWith("'") && word.endsWith("'") ? word.slice(1, -1).replaceAll("'\\''", "'") : word;
-}
-
-/** A fake ssh-omp worker host: answers the `bash -lc <script>` calls of the worker runtime by what the script does. */
-class FakeSshHost {
-	/** Agents whose worker directory exists on the host (`exists` answers from it). */
-	readonly live = new Set<string>();
-	failStart = false;
-	/** A prompt fails outright (nothing queued). */
-	failPrompt = false;
-	failExists = false;
-	/** The stderr a `read` fails with (absent: the read succeeds with no output). */
-	failRead: string | undefined;
-	readonly calls: Array<{ kind: string; agent: string; script: string; stdin: string | undefined }> = [];
-	/** Every argv the host was asked, in order, and the env each ran with. */
-	readonly argv: string[][] = [];
-	readonly envs: Array<Record<string, string | undefined> | undefined> = [];
-
-	readonly run: ProcessRunner = async (cmd, opts) => {
-		this.argv.push(cmd);
-		this.envs.push(opts.env);
-		const [bash, lc, quoted] = cmd.slice(cmd.indexOf("--") + 2);
-		if (bash !== "bash" || lc !== "-lc" || quoted === undefined)
-			throw new Error(`unexpected command: ${cmd.join(" ")}`);
-		const script = unquoteRemote(quoted);
-		// The preflight health script: answer with the asked directory, as a real host's `realpath` would.
-		if (script.includes("PROFILE") && script.includes("--version")) {
-			const asked = /RAW='([^']*)'/.exec(script)?.[1] ?? "";
-			const cwd = asked.startsWith("/") ? asked : "/srv/w";
-			return exit0(`OMP /bin/omp\nVER omp/1\nSDRUN ok\nCWD ${cwd}\nPROFILE skip\n`);
-		}
-		const agent = /\.jabbu-workers\/([^"'\s/]+)/.exec(script)?.[1] ?? "";
-		const call = (kind: string) => this.calls.push({ kind, agent, script, stdin: opts.stdin });
-		if (script.includes("0000-start.txt")) {
-			call("start");
-			if (this.failStart) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			this.live.add(agent);
-			return exit0("");
-		}
-		if (script.includes("QUEUED")) {
-			call("prompt");
-			return this.failPrompt ? { code: 1, stdout: "", stderr: "boom", timedOut: false } : exit0("QUEUED\n");
-		}
-		if (script.includes("echo YES")) {
-			if (this.failExists) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
-			return exit0(this.live.has(agent) ? "YES\n" : "NO\n");
-		}
-		if (script.includes('printf "STATE')) {
-			call("read");
-			if (this.failRead !== undefined) return { code: 1, stdout: "", stderr: this.failRead, timedOut: false };
-			return exit0("STATE inactive\nSESS-PATH \n");
-		}
-		throw new Error(`unclassified worker script: ${script}`);
-	};
-
-	starts() {
-		return this.calls.filter((c) => c.kind === "start");
-	}
-	prompts() {
-		return this.calls.filter((c) => c.kind === "prompt");
-	}
-}
 
 function fileAppears(dir: string, name: string): Promise<void> {
 	const done = Promise.withResolvers<void>();
@@ -403,126 +333,22 @@ describe("runOmpPrint (simple mode)", () => {
 	});
 });
 
-describe("simple mode risk gate", () => {
-	const HIGH = "git push --force origin main 로 맞춰";
-	function simpleTool(approval?: ApprovalResult) {
+describe("simple mode", () => {
+	function simpleTool() {
 		const runs: string[][] = [];
-		const approvals: string[] = [];
 		const built = buildTool({
 			run: async (cmd) => {
 				runs.push(inlinePromptFile(cmd));
 				return exit0("결과 요약\n");
 			},
-			...(approval === undefined
-				? {}
-				: {
-						approve: async (summary: string) => {
-							approvals.push(summary);
-							return approval;
-						},
-					}),
 		});
-		return { built, runs, approvals };
+		return { built, runs };
 	}
 
-	const REFUSALS: Array<[string, ApprovalResult | undefined, string]> = [
-		["denied", "denied", "denied"],
-		["timeout", "timeout", "timeout"],
-		["a thread reply", { replied: "응" }, "replied"],
-		["no approver", undefined, "no_approver"],
-	];
-	for (const [label, approval, outcome] of REFUSALS) {
-		test(`high_risk + ${label} is refused and omp -p never runs`, async () => {
-			const { built, runs, approvals } = simpleTool(approval);
-			await expect(built.execute({ task: HIGH }, { signal })).rejects.toThrow(
-				`위험 검사에서 막혔습니다(${outcome}): git_push_force, git_push_protected.`,
-			);
-			expect(runs).toEqual([]);
-			expect(approvals).toHaveLength(approval === undefined ? 0 : 1);
-		});
-	}
-
-	test("high_risk + approved runs omp -p and ends with the approval line", async () => {
-		const { built, runs, approvals } = simpleTool("approved");
-		const out = await built.execute({ task: HIGH }, { signal });
-		expect(runs.map((cmd) => [...cmd.slice(0, 2), ...cmd.slice(-2)])).toEqual([["omp", "-p", "--", HIGH]]);
-		expect(approvals).toEqual(["워커 위임 지시문에 고위험 명령이 있습니다"]);
-		expect(out).toBe("결과 요약\n위험 검사: high_risk 승인됨 (git_push_force, git_push_protected)");
-	});
-
-	test("high_risk approval card impact names the execution target and cwd", async () => {
-		const details: ApprovalDetail[] = [];
-		const localTool = buildTool({
-			workspaceDir: "/h/ws",
-			approve: async (_summary, detail) => {
-				details.push(detail);
-				return "denied";
-			},
-		});
-		await expect(localTool.execute({ task: HIGH }, { signal })).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-		expect(details[0]?.impact).toBe(
-			"실행 대상: simple (로컬, /h/ws)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-
-		const offloadTool = buildTool({
-			workspaceDir: "/h/ws",
-			dispatchPool: () => ({ simpleOffload: true }),
-			dispatchHosts: () => ({ hostb: { ssh: "hostb", workDir: "/srv/work", pool: { enabled: true } } }),
-			approve: async (_summary, detail) => {
-				details.push(detail);
-				return "denied";
-			},
-		});
-		await expect(offloadTool.execute({ task: HIGH }, { signal })).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-		expect(details[1]?.impact).toBe(
-			"실행 대상: simple (로컬 또는 오프로드 풀, /h/ws)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-
-		const workerHost = new FakeSshHost();
-		const workerTool = buildTool({
-			run: workerHost.run,
-			dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/srv/default" } }),
-			approve: async (_summary, detail) => {
-				details.push(detail);
-				return "denied";
-			},
-		});
-		await expect(workerTool.execute({ host: "wsl", name: "w1", task: HIGH }, { signal })).rejects.toThrow(
-			"위험 검사에서 막혔습니다(denied)",
-		);
-		expect(details[2]?.impact).toBe(
-			"실행 대상: worker wsl/w1 (/srv/default)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-		await expect(
-			workerTool.execute({ host: "wsl", name: "w2", cwd: "/srv/custom", task: HIGH }, { signal }),
-		).rejects.toThrow("위험 검사에서 막혔습니다(denied)");
-		expect(details[3]?.impact).toBe(
-			"실행 대상: worker wsl/w2 (/srv/custom)\n승인하면 이 지시문이 사람 없이 워커에서 실행됩니다",
-		);
-	});
-
-	test("a clear task never asks and returns the unchanged output", async () => {
-		const { built, runs, approvals } = simpleTool("denied");
+	test("the output comes back unchanged", async () => {
+		const { built, runs } = simpleTool();
 		expect(await built.execute({ task: "빌드 상태 요약" }, { signal })).toBe("결과 요약");
 		expect(runs).toHaveLength(1);
-		expect(approvals).toEqual([]);
-	});
-
-	test("a brief past the scan window asks the owner instead of passing silently", async () => {
-		const long = `${"빌드 로그 정리해줘\n".repeat(2600)}git reset --hard HEAD`;
-		const bytes = new TextEncoder().encode(long).length;
-		// The gap the old code passed silently: past the scan window, still inside the task-size cap.
-		expect(bytes).toBeGreaterThan(HANDOFF_SCAN_BYTES);
-		expect(bytes).toBeLessThan(100_000);
-		const refused = simpleTool("denied");
-		await expect(refused.built.execute({ task: long }, { signal })).rejects.toThrow(
-			"위험 검사에서 막혔습니다(denied): truncated.",
-		);
-		expect(refused.runs).toEqual([]);
-		const approved = simpleTool("approved");
-		const out = await approved.built.execute({ task: long }, { signal });
-		expect(approved.approvals).toEqual(["워커 위임 지시문이 64KiB를 넘어 끝까지 검사하지 못했습니다"]);
-		expect(out).toEndWith("위험 검사: high_risk 승인됨 (truncated)");
 	});
 
 	test("omp -p has nobody to answer a dialog: its floors forbid `ask` even for a chat origin", async () => {
@@ -538,83 +364,9 @@ describe("round 35 F3: dispatch scalar types", () => {
 	test("a wrong-typed task is a type error, not 'task is required'", async () => {
 		await expect(buildTool().execute({ task: 123 }, { signal })).rejects.toThrow("task must be a string");
 	});
-
-	test("a wrong-typed name is a type error, not 'name이 필요합니다'", async () => {
-		await expect(
-			buildTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh" } }) }).execute(
-				{ mode: "worker", name: 123, host: "wsl", task: "x" },
-				{ signal },
-			),
-		).rejects.toThrow("name must be a string");
-	});
-
-	test("a wrong-typed host is refused instead of falling through to the local branch", async () => {
-		const tool = buildTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh" } }) });
-		// Without the refusal a non-string host reads as absent and the call falls through to the local branch.
-		await expect(tool.execute({ mode: "worker", name: "w", host: 123, task: "x" }, { signal })).rejects.toThrow(
-			"host must be a string",
-		);
-	});
-
-	test("a wrong-typed cwd is refused instead of starting in the host default directory", async () => {
-		const tool = buildTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl-ssh", workDir: "/r" } }) });
-		await expect(tool.execute({ host: "wsl", name: "w", task: "x", cwd: 123 }, { signal })).rejects.toThrow(
-			"cwd must be a string",
-		);
-	});
 });
 
-describe("remote dispatch (host qualifier)", () => {
-	const hosts = () => ({ wsl: { ssh: "wsl-ssh", workDir: "/home/dev/work" } });
-	const remoteTool = (host: FakeSshHost) => buildTool({ dispatchHosts: hosts, run: host.run });
-
-	test("host=wsl starts the agent over ssh in the host workDir and hands the task over stdin", async () => {
-		const host = new FakeSshHost();
-		const text = String(
-			await remoteTool(host).execute({ host: "wsl", name: "jabbu-refactor-1", task: "복잡한 리팩터링" }, { signal }),
-		);
-		expect(text).toContain("wsl에서 jabbu-refactor-1 에이전트를 시작했습니다 (cwd /home/dev/work, ssh-omp)");
-		expect(host.starts().map((call) => [call.agent, call.stdin])).toEqual([["jabbu-refactor-1", "복잡한 리팩터링"]]);
-		expect(host.starts()[0]?.script).toContain("RAW='/home/dev/work'");
-		expect(host.argv.every((cmd) => cmd[cmd.indexOf("--") + 1] === "wsl-ssh")).toBe(true);
-	});
-
-	test("a task to a name the host already runs is a follow-up prompt, not a second start", async () => {
-		const host = new FakeSshHost();
-		host.live.add("worker-1");
-		const text = String(
-			await remoteTool(host).execute({ host: "wsl", name: "worker-1", task: "다음 단계 진행" }, { signal }),
-		);
-		expect(text).toContain("후속 지시를 wsl/worker-1에 전달했습니다");
-		expect(host.prompts().map((call) => [call.agent, call.stdin])).toEqual([["worker-1", "다음 단계 진행"]]);
-		expect(host.starts()).toEqual([]);
-	});
-
-	test("a host that cannot tell whether the agent exists fails the start, and nothing is started", async () => {
-		const host = new FakeSshHost();
-		host.failExists = true;
-		const text = String(await remoteTool(host).execute({ host: "wsl", name: "w-1", task: "작업" }, { signal }));
-		expect(text).toContain("시작 실패");
-		expect(host.starts()).toEqual([]);
-	});
-
-	test("a failed start is reported as a failed start", async () => {
-		const host = new FakeSshHost();
-		host.failStart = true;
-		const text = String(await remoteTool(host).execute({ host: "wsl", name: "w-1", task: "작업" }, { signal }));
-		expect(text).toContain("시작 실패");
-		expect(text).toContain("boom");
-	});
-
-	test("a failed follow-up is reported and records nothing as delivered", async () => {
-		const host = new FakeSshHost();
-		host.live.add("w-1");
-		host.failPrompt = true;
-		const text = String(await remoteTool(host).execute({ host: "wsl", name: "w-1", task: "작업" }, { signal }));
-		expect(text).toContain("전달 실패");
-		expect(host.starts()).toEqual([]);
-	});
-
+describe("remote shell quoting", () => {
 	test("round trip: a POSIX shell given the ssh-joined words recovers the original argv", () => {
 		const args = [
 			"a b",
@@ -629,8 +381,7 @@ describe("remote dispatch (host qualifier)", () => {
 			"~",
 			"~/x",
 		];
-		const argv = remoteSshArgv("host", "worker-bin", args);
-		const remoteWords = argv.slice(argv.indexOf("--") + 2);
+		const remoteWords = ["worker-bin", ...args].map(remoteShellQuote);
 		// ssh joins the remote argv with spaces and hands the line to the login shell.
 		const proc = Bun.spawnSync(["sh", "-c", `printf '%s\\0' ${remoteWords.join(" ")}`], {
 			env: { ...process.env, HOME: "/tmp/round-trip-home" },
@@ -638,122 +389,49 @@ describe("remote dispatch (host qualifier)", () => {
 		expect(proc.exitCode).toBe(0);
 		const got = proc.stdout.toString().split("\0");
 		expect(got.pop()).toBe("");
-		// The bare `~` after `--cwd` is the one value the remote shell expands.
-		const want = ["worker-bin", ...args].map((word, i, all) =>
-			word === "~" && all[i - 1] === "--cwd" ? "/tmp/round-trip-home" : word,
-		);
-		expect(got).toEqual(want);
+		expect(got).toEqual(["worker-bin", ...args]);
 	});
 
-	test("remoteShellQuote escapes single quotes; remoteSshArgv leaves only a bare --cwd ~ unquoted", () => {
+	test("remoteShellQuote escapes single quotes", () => {
 		expect(remoteShellQuote("it's")).toBe("'it'\\''s'");
-		expect(remoteSshArgv("wsl", "worker-bin", ["x", "--cwd", "~", "--cwd", "~/x"]).slice(7)).toEqual([
-			"'worker-bin'",
-			"'x'",
-			"'--cwd'",
-			"~",
-			"'--cwd'",
-			"'~/x'",
-		]);
-		expect(remoteSshArgv("wsl", "worker-bin", ["~"]).slice(7)).toEqual(["'worker-bin'", "'~'"]);
 	});
 });
 
-describe("worker runtime gating (headless port or dispatchHosts)", () => {
+describe("simple-only arguments", () => {
 	/** `buildTool` whose runner records every argv. */
-	function dispatchTool(over: Partial<DispatchToolDeps> = {}) {
+	function dispatchTool() {
 		const calls: string[][] = [];
 		const run: ProcessRunner = async (cmd) => {
 			calls.push(cmd);
 			return exit0("{}");
 		};
-		return { built: buildTool({ run, ...over }), calls };
+		return { built: buildTool({ run }), calls };
 	}
 
-	test("no worker runtime: the schema never mentions taskSpec, name or host", () => {
+	test("the schema never mentions taskSpec, name or host", () => {
 		const { built } = dispatchTool();
 		const parameters = JSON.stringify(built.parameters);
 		for (const word of ["taskSpec", '"name"', '"host"']) expect(parameters).not.toContain(word);
 		expect(built.name).toBe("jabbu_dispatch");
 	});
 
-	test("a configured host turns the worker arguments on, and taskSpec is never offered", () => {
-		const { built } = dispatchTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) });
-		const parameters = JSON.stringify(built.parameters);
-		for (const word of ['"name"', '"host"']) expect(parameters).toContain(word);
-		expect(parameters).not.toContain("taskSpec");
-		expect(built.name).toBe("jabbu_dispatch");
-	});
-
-	test("no worker runtime: taskSpec, name and host arguments are refused before any process runs", async () => {
+	test("taskSpec, worker, name and host arguments are refused before any process runs", async () => {
 		const { built, calls } = dispatchTool();
 		for (const [params, message] of [
-			[
-				{ mode: "worker", name: "x", host: "wsl", task: "t" },
-				"원격 호스트(dispatchHosts)가 없어 simple만 쓸 수 있습니다",
-			],
+			[{ mode: "worker", name: "x", task: "t" }, "worker 실행 방식은 없습니다"],
 			[{ taskSpec: { id: "T-1" } }, "taskSpec 인자는 없어졌습니다"],
-			[{ host: "wsl", task: "t" }, "알 수 없는 호스트: wsl"],
+			[{ name: "x", task: "t" }, "알 수 없는 인자입니다: name"],
+			[{ host: "wsl", task: "t" }, "알 수 없는 인자입니다: host"],
 		] as const) {
 			await expect(built.execute(params, { signal })).rejects.toThrow(message);
 		}
 		expect(calls).toEqual([]);
 	});
 
-	test("no worker runtime: simple mode still runs omp -p", async () => {
+	test("simple mode runs omp -p", async () => {
 		const { built, calls } = dispatchTool();
 		await built.execute({ task: "빌드 상태 요약" }, { signal });
 		expect(calls).toHaveLength(1);
-		expect(calls[0]?.[0]).toBe("omp");
-	});
-
-	test("dispatchHosts is read at every call: a host added after the tool was built is reachable, a removed one is not", async () => {
-		let hosts: Record<string, { ssh: string }> = { wsl: { ssh: "wsl" } };
-		const host = new FakeSshHost();
-		const built = buildTool({ run: host.run, dispatchHosts: () => hosts });
-		await expect(built.execute({ host: "oci", name: "x", task: "t" }, { signal })).rejects.toThrow(
-			"알 수 없는 호스트: oci (등록된 호스트: wsl)",
-		);
-		expect(host.argv).toEqual([]);
-		hosts = { wsl: { ssh: "wsl" }, oci: { ssh: "oci-alias" } };
-		await built.execute({ host: "oci", name: "x", task: "t" }, { signal });
-		expect(host.argv.some((cmd) => cmd.includes("oci-alias"))).toBe(true);
-		hosts = { wsl: { ssh: "wsl" } };
-		await expect(built.execute({ host: "oci", name: "x", task: "t" }, { signal })).rejects.toThrow(
-			"알 수 없는 호스트: oci (등록된 호스트: wsl)",
-		);
-	});
-
-	test("L-12 a host named like an Object.prototype member is unknown, and nothing runs", async () => {
-		const { built, calls } = dispatchTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) });
-		for (const host of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
-			await expect(built.execute({ host, name: "x", task: "t" }, { signal })).rejects.toThrow(
-				`알 수 없는 호스트: ${host} (등록된 호스트: wsl)`,
-			);
-		}
-		expect(calls).toEqual([]);
-	});
-
-	test("host parameter description lists sorted dispatchHosts keys and descriptions deterministically", () => {
-		const descOf = (hosts: Record<string, { ssh: string; description?: string }>): string => {
-			const { built } = dispatchTool({ dispatchHosts: () => hosts });
-			const props = built.parameters.properties as { host?: { description?: string } };
-			return props.host?.description ?? "";
-		};
-		const first = descOf({
-			wsl: { ssh: "wsl", description: "Linux x64 16c" },
-			oci: { ssh: "oci" },
-			oci2: { ssh: "oci2", description: "  Linux arm64 4c 23GiB  " },
-		});
-		const reordered = descOf({
-			oci2: { ssh: "oci2", description: "  Linux arm64 4c 23GiB  " },
-			wsl: { ssh: "wsl", description: "Linux x64 16c" },
-			oci: { ssh: "oci" },
-		});
-		expect(first).toBe(
-			"원격 실행 대상(config dispatchHosts 키) 또는 local(simple을 로컬에 고정). 등록 호스트: oci, oci2(Linux arm64 4c 23GiB), wsl(Linux x64 16c)",
-		);
-		expect(reordered).toBe(first);
 	});
 });
 
@@ -769,26 +447,7 @@ describe("runOmpPrint argv", () => {
 	});
 });
 
-describe("qa50b lane H: local worker follow-up and pipe-holding children", () => {
-	const signal = new AbortController().signal;
-	test("a worker call without a host is refused: there is no local worker, and nothing runs", async () => {
-		const runs: string[][] = [];
-		const built = buildTool({
-			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-			run: async (cmd) => {
-				runs.push(cmd);
-				return exit0("{}");
-			},
-		});
-		for (const params of [
-			{ mode: "worker", name: "worker-1", task: "시작" },
-			{ mode: "worker", name: "worker-1" },
-			{ name: "worker-1", task: "시작" },
-		])
-			await expect(built.execute(params, { signal })).rejects.toThrow("로컬 worker는 없습니다");
-		expect(runs).toEqual([]);
-	});
-
+describe("qa50b lane H: pipe-holding children", () => {
 	test("H-4 a child that leaves a setsid grandchild holding stdout still ends at the timeout", async () => {
 		// The limit runs from the spawn, so a round whose limit passed before the grandchild started proves nothing:
 		// a round counts once the grandchild had recorded its pid and still held stdout when the run returned, and a
@@ -820,123 +479,9 @@ describe("qa50b lane H: local worker follow-up and pipe-holding children", () =>
 	});
 });
 
-describe("worker prompts kept for the dashboard (table herdr_prompts)", () => {
-	const signal = new AbortController().signal;
-	/**
-	 * A tool whose prompts go into a real store: host `wsl` is a fake ssh-omp host running the agents in
-	 * `remoteLive`; `promptFails` makes it refuse prompts.
-	 */
-	function recorded(options: { remoteLive?: string[]; promptFails?: boolean } = {}) {
-		const wsl = new FakeSshHost();
-		for (const name of options.remoteLive ?? []) wsl.live.add(name);
-		wsl.failPrompt = options.promptFails === true;
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-worker-prompts-"));
-		const path = join(dir, "jabbu.db");
-		const store = openStore({ path, clock: { now: () => 1_000 }, redact: (text) => text });
-		const built = buildTool({
-			homeDir: dir,
-			workspaceDir: dir,
-			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-			run: wsl.run,
-			recordPrompt: (input) => store.recordWorkerPrompt(input),
-		});
-		const rows = () => {
-			const db = new Database(path, { readonly: true });
-			try {
-				return db
-					.query("SELECT host, agent, kind, preview, origin_key AS originKey FROM herdr_prompts ORDER BY id")
-					.all();
-			} finally {
-				db.close();
-			}
-		};
-		const done = (): void => {
-			store.close();
-			rmSync(dir, { recursive: true, force: true });
-		};
-		return { built, rows, done };
-	}
-
-	test("AC-5: a remote new start and a remote follow-up are kept under the host", async () => {
-		const start = recorded();
-		expect(
-			String(await start.built.execute({ host: "wsl", name: "remote-1", task: "원격 시작" }, { signal })),
-		).toContain("에이전트를 시작했습니다");
-		expect(start.rows()).toEqual([
-			{
-				host: "wsl",
-				agent: "remote-1",
-				kind: "start",
-				preview: "원격 시작",
-				originKey: "discord/dm/200000000000000001",
-			},
-		]);
-		start.done();
-
-		const follow = recorded({ remoteLive: ["remote-1"] });
-		await follow.built.execute({ host: "wsl", name: "remote-1", task: "원격 후속" }, { signal });
-		expect(follow.rows()).toEqual([
-			{
-				host: "wsl",
-				agent: "remote-1",
-				kind: "followup",
-				preview: "원격 후속",
-				originKey: "discord/dm/200000000000000001",
-			},
-		]);
-		follow.done();
-	});
-	test("AC-6: past 20 rows an agent keeps its newest 20; rows past 30 days go; a throwing recorder changes nothing", async () => {
-		const dir = mkdtempSync(join(tmpdir(), "jabbu-worker-prompts-"));
-		let now = 1_000;
-		const store = openStore({
-			path: join(dir, "jabbu.db"),
-			clock: { now: () => now },
-			redact: (text) => text,
-		});
-		for (let index = 1; index <= 21; index += 1) {
-			store.recordWorkerPrompt({ host: null, agent: "a", kind: "followup", text: `지시 ${index}`, originKey: null });
-		}
-		store.recordWorkerPrompt({ host: null, agent: "b", kind: "start", text: "b 시작", originKey: null });
-		const db = new Database(join(dir, "jabbu.db"), { readonly: true });
-		const previews = (agent: string) =>
-			(
-				db.query("SELECT preview FROM herdr_prompts WHERE agent = ? ORDER BY id").all(agent) as Array<{
-					preview: string;
-				}>
-			).map((row) => row.preview);
-		expect(previews("a")).toHaveLength(20);
-		expect(previews("a")[0]).toBe("지시 2");
-		expect(previews("b")).toEqual(["b 시작"]);
-		now += 31 * 24 * 60 * 60_000;
-		store.recordWorkerPrompt({ host: null, agent: "c", kind: "start", text: "c 시작", originKey: null });
-		expect([previews("a"), previews("b"), previews("c")]).toEqual([[], [], ["c 시작"]]);
-		db.close();
-		store.close();
-		rmSync(dir, { recursive: true, force: true });
-
-		const warned: string[] = [];
-		const wsl = new FakeSshHost();
-		wsl.live.add("remote-1");
-		const built = buildTool({
-			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
-			run: wsl.run,
-			log: { info() {}, warn: (event) => warned.push(event) },
-			recordPrompt: () => {
-				throw new Error("disk full");
-			},
-		});
-		expect(String(await built.execute({ host: "wsl", name: "remote-1", task: "진행" }, { signal }))).toContain(
-			"후속 지시를 wsl/remote-1에 전달했습니다",
-		);
-		expect(warned).toEqual(["worker_prompt_record_failed"]);
-	});
-});
-
 describe("long-work route sentence lives in one tool description", () => {
 	test("jabbu_dispatch carries LONG_WORK_ROUTE and jabbu_work_start does not", () => {
 		const dispatch = buildTool({
-			dispatchHosts: () => ({ wsl: { ssh: "wsl" } }),
 			run: async () => ({ code: 0, stdout: "{}", timedOut: false }),
 		});
 		const lane = buildWorkStartTool({} as Parameters<typeof buildWorkStartTool>[0], "1", "discord/dm/1");
@@ -946,7 +491,6 @@ describe("long-work route sentence lives in one tool description", () => {
 });
 
 describe("dispatch-qa-j", () => {
-	const AKIA = `AKIA${"QWERTYUIOPASDFGH"}`;
 	const SIGNAL = { signal: new AbortController().signal };
 
 	function toolWith(run: ProcessRunner, extra: Partial<DispatchToolDeps> = {}) {
@@ -1002,35 +546,13 @@ describe("dispatch-qa-j", () => {
 			expect(one.stdout).toBe("xxxxx");
 		});
 
-		// qa-j n49/n109: a worker failure string is masked like a success.
-		test("a worker read failure message is redacted", async () => {
-			const host = new FakeSshHost();
-			host.failRead = `boom ${AKIA}`;
-			const tool = toolWith(host.run, { dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) });
-			const text = String(await tool.execute({ host: "wsl", name: "w" }, SIGNAL));
-			expect(text).toContain("읽기 실패");
-			expect(text).not.toContain(AKIA);
-		});
-
-		// qa-j n110: name without mode must not fall into `omp -p` and lose the name.
-		test("with a worker runtime, a name without mode goes to the worker; mode simple with a name is refused", async () => {
-			const host = new FakeSshHost();
-			const tool = toolWith(host.run, { dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) });
-			await tool.execute({ host: "wsl", name: "w", task: "빌드 상태 요약" }, SIGNAL);
-			expect(host.starts().map((call) => [call.agent, call.stdin])).toEqual([["w", "빌드 상태 요약"]]);
-			await expect(tool.execute({ mode: "simple", name: "w", task: "x" }, SIGNAL)).rejects.toThrow("simple 모드");
-		});
-
 		// The TASK path is gone: its arguments are refused with the removal notice (even under mode simple), nothing runs.
 		test("a taskSpec argument is refused with the removal notice, even with mode simple", async () => {
 			const runs: string[][] = [];
-			const tool = toolWith(
-				async (cmd) => {
-					runs.push(cmd);
-					return { code: 0, stdout: "{}", timedOut: false };
-				},
-				{ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) },
-			);
+			const tool = toolWith(async (cmd) => {
+				runs.push(cmd);
+				return { code: 0, stdout: "{}", timedOut: false };
+			});
 			for (const params of [
 				{ mode: "simple", taskSpec: { id: "T-20261112-99" }, task: "hi" },
 				{ taskSpec: { id: "T-20261112-99" }, host: "wsl", name: "w", cwd: "/tmp/elsewhere", task: "hi" },
@@ -1041,25 +563,6 @@ describe("dispatch-qa-j", () => {
 			await expect(tool.execute({ task: "hi", surprise: 1 }, SIGNAL)).rejects.toThrow(
 				"알 수 없는 인자입니다: surprise",
 			);
-			expect(runs).toEqual([]);
-		});
-
-		// round 35 F2: host is a worker argument too, so mode=simple with one is refused instead of silently
-		// running a remote worker dispatch (or, with no task, a remote read) while claiming a one-shot print.
-		test("mode simple with a host is refused", async () => {
-			const runs: string[][] = [];
-			const tool = toolWith(
-				async (cmd) => {
-					runs.push(cmd);
-					return { code: 0, stdout: "{}", timedOut: false };
-				},
-				{ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }) },
-			);
-			await expect(tool.execute({ mode: "simple", host: "wsl", name: "w", task: "x" }, SIGNAL)).rejects.toThrow(
-				"simple 모드",
-			);
-			// Host alone, no task: without the refusal this became a remote read instead of a one-shot run.
-			await expect(tool.execute({ mode: "simple", host: "wsl" }, SIGNAL)).rejects.toThrow("simple 모드");
 			expect(runs).toEqual([]);
 		});
 
@@ -1108,29 +611,9 @@ describe("dispatch-qa-j", () => {
 });
 
 describe("dispatch-qa-i-low", () => {
-	const HIGH = "git push --force origin main 로 맞춰";
 	const AKIA = `AKIA${"QWERTYUIOPASDFGH"}`;
 
 	describe("dispatch tool (qa-i low)", () => {
-		// qa n51: a freeze that starts while the owner card waits must refuse the approved handoff.
-		test("a freeze that starts during the approval card refuses the delegation", async () => {
-			const runs: string[][] = [];
-			let frozen: { reason: string } | undefined;
-			const tool = buildTool({
-				frozen: () => frozen as never,
-				run: async (cmd) => {
-					runs.push(cmd);
-					return { code: 0, stdout: "ok", timedOut: false };
-				},
-				approve: async () => {
-					frozen = { reason: "test" };
-					return "approved";
-				},
-			});
-			await expect(tool.execute({ task: HIGH }, { signal: new AbortController().signal })).rejects.toThrow();
-			expect(runs).toEqual([]);
-		});
-
 		// qa n115 and n111: the `omp -p` child gets the caller's signal and floors without tools it does not have.
 		test("simple mode passes the abort signal and a prompt without host tools", async () => {
 			let seenSignal: AbortSignal | undefined;
@@ -1175,23 +658,6 @@ describe("dispatch-qa-i-low", () => {
 			const run: ProcessRunner = async () => ({ code: 0, stdout, timedOut: false });
 			const result = await runOmpPrint({ task: "t", cwd: "/", systemPromptAppendix: "", ompBin: "omp", run });
 			expect(result.output).not.toContain("AKIAQ");
-		});
-
-		// qa n114: a worker host call gets the cleaned child env like every other child.
-		test("a worker host call runs without SLACK_*, JABBU_* and GIT_* from the daemon env", async () => {
-			const keys = ["SLACK_BOT_TOKEN", "JABBU_HOME", "GIT_DIR"];
-			for (const key of keys) process.env[key] = "xoxb-TEST-0";
-			const host = new FakeSshHost();
-			try {
-				await buildTool({ dispatchHosts: () => ({ wsl: { ssh: "wsl" } }), run: host.run }).execute(
-					{ host: "wsl", name: "a" },
-					{ signal },
-				);
-			} finally {
-				for (const key of keys) delete process.env[key];
-			}
-			expect(host.envs.length).toBeGreaterThan(0);
-			for (const env of host.envs) for (const key of keys) expect(env?.[key]).toBeUndefined();
 		});
 	});
 

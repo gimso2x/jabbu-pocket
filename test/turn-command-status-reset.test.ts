@@ -19,7 +19,7 @@ import { within } from "./helpers/within";
 
 // `!stop` / `!new` end the thread's waiting. One held by a restart drain runs in the next process and must end it
 // there too, but only what was registered before the command was received.
-describe("a conversation reset ends the thread's follow-ups and promises", () => {
+describe("a conversation reset ends the thread's follow-ups", () => {
 	const CHANNEL = "111111111111111111"; // gitleaks:allow (fake snowflake)
 	const THREAD = "222222222222222222"; // gitleaks:allow (fake snowflake)
 	const ORIGIN = `discord/ch/${CHANNEL}/t/${THREAD}`;
@@ -97,7 +97,7 @@ describe("a conversation reset ends the thread's follow-ups and promises", () =>
 		return transport.emitMessage(ownerMessage(id, `<@${BOT}> ${content}`, { channel_id: THREAD, guild_id: GUILD }));
 	};
 
-	/** One wait follow-up and one promise, both registered now and named `name`. */
+	/** One wait follow-up, registered now and named `name`. */
 	function register(name: string): void {
 		daemon.store.followups.arm({
 			origin: `discord/ch/${CHANNEL}`,
@@ -106,20 +106,6 @@ describe("a conversation reset ends the thread's follow-ups and promises", () =>
 			now: clock.t,
 			ttlMs: 60 * MIN,
 		});
-		seq += 1;
-		daemon.store.promises.insertAll([
-			{
-				originKey: ORIGIN,
-				deliveryId: seq,
-				sentence: 0,
-				turnOp: `op-${name}`,
-				epoch: daemon.store.getOrigin(ORIGIN)?.epoch ?? 0,
-				said: name,
-				dueAt: clock.t + 30 * MIN,
-				since: clock.t,
-				now: clock.t,
-			},
-		]);
 	}
 
 	function armTimer(): void {
@@ -137,14 +123,11 @@ describe("a conversation reset ends the thread's follow-ups and promises", () =>
 		});
 	}
 
-	function open(): { followups: string[]; promises: string[] } {
+	function open(): string[] {
 		const db = new Database(join(home.dir, "jabbu.db"), { readonly: true });
 		try {
-			const names = (sql: string) => (db.query(sql).all() as { name: string }[]).map((row) => row.name);
-			return {
-				followups: names("SELECT label AS name FROM followups WHERE closed_at IS NULL ORDER BY id"),
-				promises: names("SELECT said AS name FROM promises WHERE state = 'open' ORDER BY id"),
-			};
+			const sql = "SELECT label AS name FROM followups WHERE closed_at IS NULL ORDER BY id";
+			return (db.query(sql).all() as { name: string }[]).map((row) => row.name);
 		} finally {
 			db.close();
 		}
@@ -160,25 +143,24 @@ describe("a conversation reset ends the thread's follow-ups and promises", () =>
 			daemon.setDraining(true);
 			clock.t = T0 + MIN;
 			await say(content);
-			expect(open()).toEqual({ followups: ["before", "timer"], promises: ["before"] });
+			expect(open()).toEqual(["before", "timer"]);
 			clock.t = T0 + 2 * MIN;
 			register("after");
 			await daemon.stop();
 			logs = [];
 			await boot();
 			await logged(ran);
-			expect(open()).toEqual({ followups: ["timer", "after"], promises: ["after"] });
+			expect(open()).toEqual(["timer", "after"]);
 		});
 
-		test(`${content} outside a drain closes both at once, and running it closes nothing more`, async () => {
+		test(`${content} outside a drain closes it at once, and running it closes nothing more`, async () => {
 			register("before");
 			armTimer();
 			clock.t = T0 + MIN;
 			await say(content);
-			expect(open()).toEqual({ followups: ["timer"], promises: [] });
+			expect(open()).toEqual(["timer"]);
 			await logged(ran);
-			expect(logs.filter((line) => line.includes("event=promise_closed "))).toHaveLength(1);
-			expect(open()).toEqual({ followups: ["timer"], promises: [] });
+			expect(open()).toEqual(["timer"]);
 		});
 	}
 
@@ -189,6 +171,6 @@ describe("a conversation reset ends the thread's follow-ups and promises", () =>
 		await daemon.stop();
 		await boot();
 		await transport.waitForPosts((text) => text.includes("상태 알려줘"));
-		expect(open()).toEqual({ followups: ["before"], promises: ["before"] });
+		expect(open()).toEqual(["before"]);
 	});
 });

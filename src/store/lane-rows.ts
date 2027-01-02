@@ -2,7 +2,7 @@ import type { LaneMeta } from "./lane-meta";
 import { col, json, type RowOf, Table } from "./table";
 import { StoreError } from "./transitions";
 
-/** Work lane states: `closed` only via a verified done claim; `paused` is the owner's hold, or the code's after an unanswered integrity card (`pausedBy`); turn aborted, autonomous actions wait. */
+/** Work lane states: `closed` only via a verified done claim; `paused` is the owner's hold; turn aborted, autonomous actions wait. */
 export type LaneStatus = "working" | "done-claimed" | "not-done" | "paused" | "closed";
 
 export interface LaneHistoryEntry {

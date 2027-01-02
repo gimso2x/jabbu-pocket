@@ -1,11 +1,14 @@
-import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseThreadRef } from "../src/core/normalize";
 import { createLaneHostOps, type LaneHostOps } from "../src/lanes/host";
 import { CLAIM_GRACE_MS } from "../src/lanes/manager-constants";
+import type { LaneManagerDeps } from "../src/lanes/manager-types";
 import { bootRuntime } from "../src/lanes/runtime";
 import { CHECK_JOB_TIMEOUT_MS, JOB_TIMEOUT_DETAIL } from "../src/lanes/signals";
-import { INCONCLUSIVE_APPROVED, INTEGRITY_APPROVED } from "../src/lanes/status";
+import { INCONCLUSIVE_APPROVED } from "../src/lanes/status";
+import type { ApprovalOrigin } from "../src/safety/choice-types";
 import type { LaneRow } from "../src/store/lane-rows";
 import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
@@ -17,6 +20,9 @@ import {
 	removeRepoAndWorktrees,
 } from "./helpers/lane-harness";
 import { within } from "./helpers/within";
+
+/** What a lane card asks the approval surface. */
+type ApprovalRequest = Parameters<NonNullable<LaneManagerDeps["requestApproval"]>>[0];
 
 const CHECK_A = 'a.txt가 있다 [check: command ["test","-f","a.txt"]]';
 const CHECK_B = 'b.txt가 있다 [check: command ["test","-f","b.txt"]]';
@@ -317,13 +323,16 @@ function slowOps() {
 	return { ops, slow, runs, slowRuns: () => runs.filter(isSlow).length };
 }
 
-/** An approval surface that answers `verdict` and records every summary it was asked. */
+/** An approval surface that answers `verdict` and records every summary it was asked and where. */
 function fakeApprovals(verdict: "approved" | "denied" | "timeout") {
 	const asked: string[] = [];
+	const where: Array<{ channel: string; origin: ApprovalOrigin }> = [];
 	return {
 		asked,
-		requestApproval: async ({ summary }: { summary: string }) => {
+		where,
+		requestApproval: async ({ channel, summary, origin }: ApprovalRequest) => {
 			asked.push(summary);
+			where.push({ channel, origin });
 			return verdict;
 		},
 	};
@@ -394,6 +403,15 @@ describe("a timed-out check is inconclusive, not a violation", () => {
 		expect(host.slowRuns()).toBe(2);
 		expect(asked.asked).toEqual([
 			`레인 ${lane.name} 재실행 검사 확인 불가(900초 초과 2회) — 승인하면 이 검사 없이 닫습니다.\n- check AC-1: command ["test","-n","slow"]`,
+		]);
+		// The lane's own thread is the card's origin, not the channel's main view.
+		const ref = parseThreadRef(lane.threadRef);
+		expect(ref).toBeDefined();
+		expect(asked.where).toEqual([
+			{
+				channel: ref?.channel ?? "",
+				origin: { originKey: lane.originKey, channel: ref?.channel ?? "", threadTs: ref?.threadTs },
+			},
 		]);
 		const closed = h.store.getLane(lane.name);
 		expect(closed?.status).toBe("closed");
@@ -573,6 +591,8 @@ interface HeldCheck {
 	signal: AbortSignal | undefined;
 	/** Lets the check finish with exit 0. */
 	pass(): void;
+	/** Ends the check as one that ran past its time limit. */
+	timeOut(): void;
 }
 
 interface HeldOps {
@@ -615,6 +635,7 @@ function heldOps(): HeldOps {
 				worktree: input.worktree,
 				signal: input.signal,
 				pass: () => done.resolve({ code: 0, output: "", timedOut: false }),
+				timeOut: () => done.resolve({ code: null, output: "", timedOut: true }),
 			};
 			input.signal?.addEventListener("abort", () => done.resolve({ code: null, output: "", timedOut: false }));
 			runs.push(run);
@@ -630,7 +651,7 @@ function heldOps(): HeldOps {
 	return { ops, runs, mode, started: (index: number) => arrival(index).promise, maxInFlight: () => maxInFlight };
 }
 
-/** A harness whose git verdict is `SHA` without git; `refuse` claims read unfinished (`integrity`), others pass. */
+/** A harness whose git verdict is `SHA` without git. */
 function offTickHarness(held: HeldOps, extra: LaneHarnessExtra = {}) {
 	const verified: string[] = [];
 	const h = laneHarness(home.dir, {
@@ -639,9 +660,6 @@ function offTickHarness(held: HeldOps, extra: LaneHarnessExtra = {}) {
 			verified.push(evidence.summary);
 			return { ok: true, sha: SHA };
 		},
-		collectDiff: async () => ({ diff: "", unread: [] }),
-		integrity: ({ summary }) =>
-			summary === "refuse" ? [{ category: "unfinished_work_marker", excerpt: "TODO", remedy: "끝내세요" }] : [],
 		...extra,
 	});
 	return { h, verified };
@@ -655,6 +673,14 @@ function pendingClaim(h: LaneHarness, lane: LaneRow, summary = "완료"): void {
 		{ event: "claim", detail: summary },
 		{ claim: { repo: lane.cwd, commit: "HEAD", summary, claimedAt: LANE_START } },
 	);
+}
+
+/** A pending claim whose check already timed out once at `SHA`: the next time-out asks the owner. */
+function lastRunClaim(h: LaneHarness, lane: LaneRow): void {
+	pendingClaim(h, lane);
+	h.store.patchLane(lane.name, undefined, {
+		checks: { head: SHA, results: [], inconclusive: { head: SHA, runs: 1, lastAt: LANE_START } },
+	});
 }
 
 const rootTsOf = (lane: LaneRow): string => lane.threadRef.slice(lane.threadRef.indexOf(":") + 1);
@@ -755,15 +781,17 @@ describe("lane verdicts run off the tick", () => {
 				return answer.promise;
 			},
 		});
-		const a = await startLane(h, []);
+		const a = await startLane(h, [CHECK_A]);
 		const b = await startLane(h, [CHECK_A]);
-		pendingClaim(h, a, "refuse");
-		pendingClaim(h, b);
-		const posts = h.transport.posts().length;
+		lastRunClaim(h, a);
 		h.advance(CLAIM_GRACE_MS);
 		await h.manager.tick();
+		(await held.started(0)).timeOut();
 		await asked.promise;
-		(await held.started(0)).pass();
+		pendingClaim(h, b);
+		const posts = h.transport.posts().length;
+		await h.manager.tick();
+		(await held.started(1)).pass();
 		// B's Outcome card is the next post: B closed while A's card still waits.
 		await h.transport.waitForPosts(() => true, posts + 1, 3_000);
 		expect(h.store.getLane(b.name)?.status).toBe("closed");
@@ -773,15 +801,15 @@ describe("lane verdicts run off the tick", () => {
 		await h.manager.settledInBackground();
 		expect(h.store.getLane(a.name)).toMatchObject({
 			status: "closed",
-			meta: { land: { autoLandHeld: INTEGRITY_APPROVED } },
+			meta: { land: { autoLandHeld: INCONCLUSIVE_APPROVED } },
 		});
 		await h.settle();
 		h.close();
 	});
 
-	// the owner moved the lane while its integrity card waited; the approval closes nothing.
+	// the owner moved the lane while its approval card waited; the approval closes nothing.
 	test.each(["paused", "working"] as const)(
-		"an integrity approval after the owner moved the lane to %s ends without error and leaves it there",
+		"an approval after the owner moved the lane to %s ends without error and leaves it there",
 		async (moved) => {
 			const held = heldOps();
 			const asked = Promise.withResolvers<void>();
@@ -792,10 +820,11 @@ describe("lane verdicts run off the tick", () => {
 					return answer.promise;
 				},
 			});
-			const a = await startLane(h, []);
-			pendingClaim(h, a, "refuse");
+			const a = await startLane(h, [CHECK_A]);
+			lastRunClaim(h, a);
 			h.advance(CLAIM_GRACE_MS);
 			await h.manager.tick();
+			(await held.started(0)).timeOut();
 			await asked.promise;
 			if (moved === "paused") await h.manager.pause(a.name, "owner-message");
 			else h.store.transitionLane(a.name, "working", { event: "owner_reply" }, { claim: undefined });
@@ -862,19 +891,19 @@ describe("lane verdicts run off the tick", () => {
 
 	test("(g) a background verdict that throws is one lane_tick_failed error, never an unhandled rejection", async () => {
 		const held = heldOps();
-		const { h } = offTickHarness(held, {
-			integrity: () => {
-				throw new Error("classifier exploded");
-			},
-		});
+		const { h } = offTickHarness(held);
 		const a = await startLane(h, []);
 		pendingClaim(h, a);
 		h.advance(CLAIM_GRACE_MS);
+		const closing = spyOn(h.store, "transitionLane").mockImplementation(() => {
+			throw new Error("registry exploded");
+		});
 		await h.manager.tick();
 		await h.manager.settledInBackground();
+		closing.mockRestore();
 		const failures = h.logs.filter((line) => line.includes("lane_tick_failed"));
 		expect(failures).toHaveLength(1);
-		expect(failures[0]).toContain("classifier exploded");
+		expect(failures[0]).toContain("registry exploded");
 		expect(h.store.getLane(a.name)?.status).toBe("done-claimed");
 		await h.settle();
 		h.close();
@@ -937,34 +966,18 @@ describe("pause aborts the lane's running check (AC-6 a)", () => {
 	});
 });
 
-describe("integrity diff of a rebased lane (qa50b H-5)", () => {
-	test("a lane rebased onto a base that gained a skipped test is not refused for the base's commit", async () => {
+describe("the claim of a rebased lane (qa50b H-5)", () => {
+	test("a lane rebased onto a base that moved ahead is verified and closed", async () => {
 		const h = laneHarness(home.dir, { hostOps: recordingOps().ops });
 		const lane = await startLane(h, []);
 		const repo = lane.meta.repo as string;
 		const baseBranch = lane.meta.baseBranch as string;
 		commitIn(lane.cwd, "feature.ts");
-		writeFileSync(join(repo, "basework.test.ts"), "test.skip('later', () => {});\n"); // base-side fixture, qa50b #116
-		git(repo, "add", "basework.test.ts");
-		git(repo, "commit", "-q", "-m", "base moved");
+		commitIn(repo, "basework.ts");
 		git(lane.cwd, "rebase", "-q", baseBranch);
 		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "feature 추가" });
 		expect(text).toContain("검증 통과");
 		expect(h.store.getLane(lane.name)?.status).toBe("closed");
-		await h.settle();
-		h.close();
-	});
-
-	test("a base branch that cannot be read refuses the claim with the reason instead of passing it", async () => {
-		const h = laneHarness(home.dir, { hostOps: recordingOps().ops });
-		const lane = await startLane(h, []);
-		const repo = lane.meta.repo as string;
-		commitIn(lane.cwd, "feature.ts");
-		git(repo, "branch", "-m", lane.meta.baseBranch as string, "renamed-away");
-		const text = await h.manager.claimDone(lane.originKey, { repo: lane.cwd, commit: "HEAD", summary: "feature 추가" });
-		expect(text).toContain("[not-done]");
-		expect(text).toContain("lane_diff_unavailable");
-		expect(h.store.getLane(lane.name)?.status).toBe("not-done");
 		await h.settle();
 		h.close();
 	});

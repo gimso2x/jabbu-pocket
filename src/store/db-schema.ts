@@ -2,7 +2,6 @@ import { CARD_ANSWERS_DDL } from "./card-answers";
 import { APPROVALS, BOARD_POSTS, DELIVERIES, INBOUND, ORIGINS } from "./db-rows";
 import { FOLLOWUPS_DDL } from "./followups";
 import { LANE_RESERVATIONS, LANES } from "./lane-rows";
-import { PROMISES_DDL } from "./promises";
 
 export const APPROVALS_DDL = APPROVALS.create(["mirror_ref"]);
 
@@ -177,5 +176,4 @@ ${LANE_BOARD_DDL}
 ${INBOUND_CONFLICTS_DDL}
 ${CARD_ANSWERS_DDL}
 ${FOLLOWUPS_DDL}
-${PROMISES_DDL}
 `;

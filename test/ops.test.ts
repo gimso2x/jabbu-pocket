@@ -22,7 +22,6 @@ import { type FileHandle, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { STALL_STATUS_TEXT } from "../src/channel/text";
-import { doctorCommand } from "../src/cli/index";
 import { isProviderLimit, type ProviderLimitInfo, type StallEscalation, type TurnProgress } from "../src/core/mailbox";
 import { toolActivityText } from "../src/core/mailbox-helpers";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
@@ -47,7 +46,6 @@ import { createLogger } from "../src/log";
 import { MONITOR_SCHEMA } from "../src/monitors/ledger";
 import type { MonitorSpec } from "../src/monitors/spec";
 import { OmpDriverError, type OmpEvent, type OmpState } from "../src/omp/driver";
-import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import { readStamp, runBackup, STAMP_FILE } from "../src/ops/backup";
 import { BackupError } from "../src/ops/backup-error";
 import { collectGates, INBOUND_STARVATION_MS, SWEEP_STALLED_MS, TURNS_FAILING_WINDOW_MS } from "../src/ops/gates";
@@ -1405,7 +1403,6 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	test("a sustained provider-limit outage DMs the owner once for the limit, not again as turn failures", async () => {
-		// Short-window 429: the quota gate skips its hold for `rate_limited`, so the failing turns keep running.
 		const limitMessage =
 			'429 {"error":{"type":"rate_limit_error","message":"Rate limit exceeded, retry in 60 seconds"}}';
 		await startDaemon({ gateSweepMs: 5_000, driver: { events: [retryStart(limitMessage)] } });
@@ -1797,97 +1794,6 @@ describe("jabbu-pocket doctor backup bundle check", () => {
 
 const FIRST_INSTALL_LINE =
 	"warn backup bundle: stamp=missing (first install: the daemon makes the first backup when it starts)";
-
-describe("jabbu-pocket doctor dispatch hosts", () => {
-	let home: TestHome;
-	beforeEach(() => {
-		home = makeHome("jabbu-doctor-hosts-");
-		rewriteConfig((config) => ({
-			...config,
-			dispatchHosts: { wsl: { ssh: "wsl", runtime: "ssh-omp" }, oci: { ssh: "host2", runtime: "ssh-omp" } },
-		}));
-	});
-	afterEach(() => home.remove());
-
-	/** Rewrites config.json as `change` returns it. */
-	function rewriteConfig(change: (config: Record<string, unknown>) => Record<string, unknown>): void {
-		const path = join(home.dir, "config.json");
-		writeFileSync(path, JSON.stringify(change(JSON.parse(readFileSync(path, "utf8")))), { mode: 0o600 });
-	}
-	/** A doctor that prints only its config line and exits `code`. */
-	const stubDoctor =
-		(code = 0) =>
-		async (_home: string, write: (line: string) => void) => {
-			write("ok config: stub");
-			return code;
-		};
-	/** A finished process: exit 0 with empty output unless `result` says otherwise. */
-	const ran = (result: Partial<RunProcessResult> = {}): RunProcessResult => ({
-		code: 0,
-		stdout: "",
-		stderr: "",
-		timedOut: false,
-		...result,
-	});
-	/** The plain reach probe (`ssh … <host> true`); anything else is the ssh-omp runtime check. */
-	const isReach = (cmd: string[]) => cmd.at(-1) === "true";
-	const RUNTIME_READY = "omp+systemd-run ready\n";
-
-	test("doctor runs nothing without dispatchHosts, and the stub doctor's exit code stands", async () => {
-		rewriteConfig(({ dispatchHosts: _hosts, ...rest }) => rest);
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			return ran();
-		};
-		const lines: string[] = [];
-		expect(await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(1), run })).toBe(1);
-		expect(lines).toEqual(["ok config: stub"]);
-		expect(calls).toEqual([]);
-	});
-
-	test("an ssh-omp host gets a reach line and a runtime line; a failing runtime check is a warning that keeps the exit code", async () => {
-		const lineOf = async (runtime: RunProcessResult, doctorCode: number) => {
-			const run: ProcessRunner = async (cmd) => (isReach(cmd) ? ran() : runtime);
-			const lines: string[] = [];
-			const code = await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(doctorCode), run });
-			return { code, lines };
-		};
-		for (const doctorCode of [0, 1]) {
-			const ready = await lineOf(ran({ stdout: RUNTIME_READY }), doctorCode);
-			expect(ready.code).toBe(doctorCode);
-			expect(ready.lines[2]).toBe("ok ssh-omp runtime on wsl: omp+systemd-run ready");
-			const missing = await lineOf(ran({ code: 1, stdout: "missing omp\n" }), doctorCode);
-			expect(missing.code).toBe(doctorCode);
-			expect(missing.lines[2]).toStartWith("fail ssh-omp runtime on wsl: ");
-			expect(missing.lines[2]).toEndWith("(warning only)");
-		}
-	});
-
-	test("one ok/fail line per dispatch host through the injected runner; a down host never changes the exit code", async () => {
-		const calls: string[][] = [];
-		const run: ProcessRunner = async (cmd) => {
-			calls.push(cmd);
-			if (cmd.includes("wsl"))
-				return ran({ code: 255, stderr: "ssh: connect to host x port 2222: Connection refused\n" });
-			return ran({ stdout: isReach(cmd) ? "" : RUNTIME_READY });
-		};
-		for (const doctorCode of [0, 1]) {
-			const lines: string[] = [];
-			const code = await doctorCommand(home.dir, (line) => lines.push(line), { doctor: stubDoctor(doctorCode), run });
-			expect(code).toBe(doctorCode);
-			expect(lines).toHaveLength(5);
-			expect(lines[0]).toBe("ok config: stub");
-			expect(lines[1]).toBe(
-				"fail dispatch host wsl: ssh: connect to host x port 2222: Connection refused (warning only)",
-			);
-			expect(lines[2]).toStartWith("fail ssh-omp runtime on wsl: ");
-			expect(lines[3]).toBe("ok dispatch host oci: ssh host2");
-			expect(lines[4]).toBe("ok ssh-omp runtime on oci: omp+systemd-run ready");
-		}
-		expect(calls.find(isReach)).toEqual(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", "wsl", "true"]);
-	});
-});
 
 describe("jabbu-pocket backup bundle size cap (config maxBundleBytes + --max-bundle-bytes)", () => {
 	let home: TestHome;

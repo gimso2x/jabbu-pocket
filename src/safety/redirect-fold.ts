@@ -1,18 +1,12 @@
 /**
  * Shell redirections placed between a command word and its subcommand (`git 2>&1 push --force`) leave the command
- * unchanged for the shell but hide it from the rules that read `verb subcommand` side by side. `foldHeadRedirects`
- * blanks those redirections (same indices kept through `Spelling.origin`), only in that head position and only
- * outside quotes, so the rest of a line (`cat x > ~/.secrets`, `<dir>`, `--grep='a>b'`) reads as written. A
- * redirection glued to the word before it (`git</dev/null push --force`, `rm</dev/null -rf /`) reads the same.
+ * unchanged for the shell but hide it from a deny glob that reads `verb subcommand` side by side. `foldHeadRedirects`
+ * blanks those redirections, only in that head position and only outside quotes, so the rest of a line
+ * (`cat x > ~/.secrets`, `<dir>`, `--grep='a>b'`) reads as written. A redirection glued to the word before it
+ * (`git</dev/null push --force`, `rm</dev/null -rf /`) reads the same.
  */
 
-import { type Edit, edited, type Spelling } from "./shell-spelling";
-
-/**
- * Commands whose subcommand or flag run the high-risk rules read (`git push`, `systemctl restart`, `docker compose
- * down`, `gh pr merge`, `rm -rf`, `dd … of=`, `find … -delete`), and `shred`, the `find -exec` verb the tree-delete
- * rule matches by name.
- */
+/** Commands read by their subcommand or flag run (`git push`, `systemctl restart`, `docker compose down`, `rm -rf`, `dd … of=`, `find … -delete`). */
 const HEAD_COMMAND = /\b(?:git|systemctl|(?:docker|podman)(?:-compose)?|gh|pm2|rm|dd|find|shred)(?=[\s<>]|&>)/gi;
 /** One redirection word, with or without the blank before it: `2>&1`, `2>/dev/null`, `>file`, `>>file`, `&>file`, `<in`, an attached quoted target (`2>"my file"`), or the bare operator (target is the next word). */
 const REDIRECT =
@@ -33,11 +27,11 @@ function matchAt(pattern: RegExp, text: string, at: number): RegExpExecArray | n
 	return pattern.exec(text);
 }
 
-/** `spelling` with the redirections between each head command and its subcommand replaced by blanks of the same length. */
-export function foldHeadRedirects(spelling: Spelling): Spelling {
-	const { text } = spelling;
-	if (!/[<>]/.test(text)) return spelling;
-	const edits: Edit[] = [];
+/** `text` with the redirections between each head command and its subcommand replaced by blanks of the same length. */
+export function foldHeadRedirects(text: string): string {
+	if (!/[<>]/.test(text)) return text;
+	let out = "";
+	let pos = 0;
 	let skipTo = 0;
 	for (const head of text.matchAll(HEAD_COMMAND)) {
 		if (head.index < skipTo) continue;
@@ -56,7 +50,8 @@ export function foldHeadRedirects(spelling: Spelling): Spelling {
 					if (target === null) break;
 					end += target[0].length;
 				}
-				edits.push({ start: at, end, insert: " ".repeat(end - at) });
+				out += text.slice(pos, at) + " ".repeat(end - at);
+				pos = end;
 				folded = true;
 				at = end;
 				continue;
@@ -67,5 +62,5 @@ export function foldHeadRedirects(spelling: Spelling): Spelling {
 		}
 		if (folded) skipTo = at;
 	}
-	return edited(spelling, edits);
+	return out + text.slice(pos);
 }

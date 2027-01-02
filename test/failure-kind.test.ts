@@ -38,8 +38,8 @@ import {
 } from "../src/daemon/notices";
 import { formatLaneOwnerAlert, ownerFailureSummary } from "../src/lanes/owner-alerts";
 import { createLogger } from "../src/log";
+import { parseResetAtMs } from "../src/monitors/reset-at";
 import type { Gate } from "../src/ops/gates";
-import { parseResetAtMs } from "../src/ops/quota-recovery";
 import { redact } from "../src/redact";
 import { makeHome, OWNER_DM } from "./helpers/bot-home";
 import { cpuNow } from "./helpers/cpu-time";
@@ -747,7 +747,6 @@ describe("provider-limit-resolve", () => {
 			() => {},
 			createLogger({ sink: () => {}, clock, redact }),
 			{},
-			"Asia/Seoul",
 		);
 		opened.push(store);
 		store.ensureOrigin("discord/dm/1", "/s/discord/dm/1");
@@ -1119,7 +1118,6 @@ describe("notifyProviderLimit scope separation", () => {
 			() => {},
 			log,
 			{},
-			"Asia/Seoul",
 		);
 		const notices: string[] = [];
 		const adapter: ChannelAdapter = {
