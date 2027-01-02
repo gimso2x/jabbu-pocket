@@ -66,6 +66,7 @@ import {
 	OWNER_STOP_ERROR,
 	OWNER_STOPPED_TEXT,
 	STALE_STOP_TEXT,
+	STEER_ANSWER_NOTE,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 	turnPeerOf,
 } from "./mailbox-notices";
@@ -1129,7 +1130,13 @@ export class OriginMailbox {
 				row.peerUserId === null &&
 				(turn.pendingAnswer !== undefined ||
 					(turn.lastInterimDeliveredAt !== undefined && row.createdAt < turn.lastInterimDeliveredAt));
-			const blocks = injectTargetBlocks(originKey, text, beforeAnswerSeen && STEER_BEFORE_ANSWER_SEEN_NOTE, context);
+			const blocks = injectTargetBlocks(
+				originKey,
+				text,
+				beforeAnswerSeen && STEER_BEFORE_ANSWER_SEEN_NOTE,
+				context,
+				!text.trimStart().startsWith("/") && STEER_ANSWER_NOTE,
+			);
 			// Busy: steer ONLY while a turn runs (real omp starts a run when steered while idle). Each await below may see
 			// the turn end: a settled turn is re-dispatched like above; a final still on the actor's chain leaves the row pending.
 			const driver = this.#driver;

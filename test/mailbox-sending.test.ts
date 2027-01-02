@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { OriginMailbox } from "../src/core/mailbox";
+import { STEER_ANSWER_NOTE } from "../src/core/mailbox-notices";
 import { UNCERTAIN_REASON_TEXT, uncertainNoticeText } from "../src/core/mailbox-uncertain";
 import { proveIdle } from "../src/core/native-idle";
 import { TOP_LEVEL_TS, threadRefOf } from "../src/core/normalize";
@@ -197,7 +198,7 @@ describe("mailbox-sending", () => {
 				uncertainReason: "send_interrupted",
 			});
 			expect(sent("steer")).toEqual([
-				`steer:${injectTargetLine(ORIGIN, "그리고 태그도 달아 줘")}\n\n[현재 요청]\n그리고 태그도 달아 줘`,
+				`steer:${injectTargetLine(ORIGIN, "그리고 태그도 달아 줘")}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n그리고 태그도 달아 줘`,
 			]);
 			expect(sent("prompt")).toHaveLength(1);
 		});

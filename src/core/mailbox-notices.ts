@@ -45,6 +45,13 @@ export const CUT_TURN_ENDED_TEXT = "재시작으로 끊긴 작업은 취소했�
 export const STEER_BEFORE_ANSWER_SEEN_NOTE =
 	'[참고: 이 메시지는 네 직전 답이 오너에게 전달되기 전에 쓰인 것이다. 직전 답은 이미 전달됐으니 같은 내용을 다시 쓰지 않는다. 이 메시지에 새 질문·지시·명령(취소·변경 포함)이 있으면 그대로 처리하고, 직전 답을 찾는 말뿐이면 "위에 올렸습니다" 한 줄로 답한다.]';
 
+/**
+ * In front of every owner steer except a `/` command: a question steered into a long turn was acknowledged ("찾아볼게")
+ * beside a tool call, which the owner never sees, and then left out of the final answer. Model input only, as above.
+ */
+export const STEER_ANSWER_NOTE =
+	'[참고: 이 메시지는 네가 일하는 중에 끼어든 것이다. 하던 일은 이어 가되, 질문이나 요청이면 그 답이나 결과를 이 턴의 마지막 답에 반드시 넣는다. 도구 호출 옆에 쓴 글은 `wait`·`ask` 옆이 아니면 오너에게 가지 않으니 "찾아볼게"는 답이 아니다. 마치지 못했으면 못 했다고 적는다.]';
+
 /** The peer bot whose message opened a turn, and whether that message was itself a peer failure notice. */
 export interface TurnPeer {
 	userId: string;

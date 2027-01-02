@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ConversationContext } from "../src/channel/port";
 import type { JabbuConfig } from "../src/config";
+import { STEER_ANSWER_NOTE } from "../src/core/mailbox-notices";
 import { OriginRouter, openBotStore } from "../src/core/origin";
 import type { InboundRecord } from "../src/core/types";
 import type { Daemon } from "../src/daemon/daemon";
@@ -421,7 +422,7 @@ describe("channel-purpose", () => {
 
 			await router.route(msg(THREAD_ORIGIN, THREAD_REF, "끼어드는 말"));
 			expect(calls("steer:")).toEqual([
-				`steer:${injectTargetLine(THREAD_ORIGIN, "끼어드는 말")}\n\n[현재 요청]\n끼어드는 말`,
+				`steer:${injectTargetLine(THREAD_ORIGIN, "끼어드는 말")}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n끼어드는 말`,
 			]);
 		});
 

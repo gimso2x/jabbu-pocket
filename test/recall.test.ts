@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { STEER_ANSWER_NOTE } from "../src/core/mailbox-notices";
 import { THREAD_CONTEXT_HEADER } from "../src/core/mailbox-thread-context";
 import { EDIT_MARKER, QUOTED_HEADER } from "../src/core/normalize";
 import { OriginRouter, openBotStore } from "../src/core/origin";
@@ -1112,7 +1113,7 @@ describe("recall-wiring", () => {
 			await router.route(msg(THREAD, THREAD_REF, PAST));
 			const calls = drivers.get(THREAD)?.calls ?? [];
 			const steers = calls.filter((c) => c.startsWith("steer:")).map((c) => withoutTarget(c.slice("steer:".length)));
-			expect(steers).toEqual([plain(PAST)]);
+			expect(steers).toEqual([`${STEER_ANSWER_NOTE}\n\n${plain(PAST)}`]);
 			const turns = calls.filter((c) => c.startsWith("prompt:")).map((c) => withoutTarget(c.slice("prompt:".length)));
 			expect(turns).toEqual([plain("긴 작업 시작")]);
 		});

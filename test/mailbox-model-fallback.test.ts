@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { PresetConfig } from "../src/config";
 import { isRefusalFallbackReason } from "../src/core/mailbox-fallback";
 import { healSessionFileFor, sameModelBase } from "../src/core/mailbox-model-hold";
+import { STEER_ANSWER_NOTE } from "../src/core/mailbox-notices";
 import { recordPresetFailure } from "../src/core/mailbox-session-guard";
 import { applyOriginSettings } from "../src/core/mailbox-settings";
 import { parseFallbackSelector } from "../src/core/model-id";
@@ -28,7 +29,8 @@ describe("mailbox-fallback", () => {
 
 	/** The driver call of a new turn / a steer: the request under the Discord target line. */
 	const promptCall = (text: string): string => `prompt:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
-	const steerCall = (text: string): string => `steer:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
+	const steerCall = (text: string): string =>
+		`steer:${injectTargetLine(ORIGIN, text)}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n${text}`;
 
 	class FakeClock {
 		t = 1_000_000;

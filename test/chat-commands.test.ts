@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { STEER_ANSWER_NOTE } from "../src/core/mailbox-notices";
 import { normalizePeerInbound } from "../src/core/normalize";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { listSavedSessions, pickSession } from "../src/core/sessions";
@@ -20,6 +21,8 @@ describe("chat-commands", () => {
 
 	/** A new turn's prompt and a steer's text as the mailbox composes them: the request under the Discord target line. */
 	const turnText = (text: string): string => `${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
+	const steerText = (text: string): string =>
+		`${injectTargetLine(ORIGIN, text)}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n${text}`;
 	let dir: string;
 	let sessionsRoot: string;
 	let now: number;
@@ -475,7 +478,7 @@ describe("chat-commands", () => {
 			const driver = lastDriver();
 			expect(driver.calls.filter((c) => c.startsWith("prompt:") || c.startsWith("steer:"))).toEqual([
 				`prompt:${turnText("A 작업")}`,
-				`steer:${turnText("A에 덧붙임")}`,
+				`steer:${steerText("A에 덧붙임")}`,
 			]);
 			expect(store.getInbound(followup.platformMessageId)?.state).toBe("pending");
 
@@ -484,7 +487,7 @@ describe("chat-commands", () => {
 			expect(queue).toContain("1. [다음 작업] B 작업");
 
 			await untilFinal(driver, () => driver.release());
-			expect(replyIn(a.threadRef)).toBe(`ECHO ${turnText("A 작업")} | ${turnText("A에 덧붙임")}`);
+			expect(replyIn(a.threadRef)).toBe(`ECHO ${turnText("A 작업")} | ${steerText("A에 덧붙임")}`);
 			expect(driver.calls.filter((c) => c.startsWith("prompt:"))).toEqual([
 				`prompt:${turnText("A 작업")}`,
 				`prompt:${turnText("B 작업")}`,
