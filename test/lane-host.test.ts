@@ -250,7 +250,7 @@ describe("keptIgnoredPaths: harness state is not worth keeping", () => {
 		await git(["-C", dir, "init", "-q"]);
 		writeFileSync(
 			join(dir, ".gitignore"),
-			"/doc/boulder.json\n/doc/ulw-execute/\n/doc/super-run/\n/pr-body.md\n.env\nPROGRESS.md\ndoc/notes.md\nsub/doc/boulder.json\n",
+			"/doc/boulder.json\n/doc/ulw-execute/\n/doc/super-run/\n/pr-body.md\n.env\nPROGRESS.md\ndoc/notes.md\nsub/doc/boulder.json\n*next-env.d.ts\nnext-env.d.ts.bak\n",
 		);
 		for (const file of files) {
 			mkdirSync(dirname(join(dir, file)), { recursive: true });
@@ -279,6 +279,28 @@ describe("keptIgnoredPaths: harness state is not worth keeping", () => {
 			);
 		});
 	}
+
+	/** A Next.js app: `app/` holds a tracked source, so git lists the ignored files in it one by one. */
+	async function nextApp(ignored: string[]): Promise<string> {
+		const dir = await worktree(ignored);
+		mkdirSync(join(dir, "app"), { recursive: true });
+		writeFileSync(join(dir, "app/page.tsx"), "x\n");
+		await git(["-C", dir, "add", "app/page.tsx"]);
+		return dir;
+	}
+
+	test("next-env.d.ts at the root and below is rebuilt output: nothing is kept", async () => {
+		const dir = await nextApp(["next-env.d.ts", "app/next-env.d.ts"]);
+		expect(await keptIgnoredPaths(git, dir)).toEqual({ ok: true, paths: [] });
+	});
+
+	test("beside next-env.d.ts, .env and look-alike names are kept", async () => {
+		const others = ["app/.env", "app/my-next-env.d.ts", "app/next-env.d.ts.bak"];
+		const dir = await nextApp(["app/next-env.d.ts", ...others]);
+		const kept = await keptIgnoredPaths(git, dir);
+		if (!kept.ok) throw new Error(kept.reason);
+		expect(kept.paths.sort()).toEqual(others);
+	});
 
 	test("a missing worktree keeps nothing; a failed listing is an error, never an empty list", async () => {
 		expect(await keptIgnoredPaths(git, join(tmpdir(), "jabbu-kept-missing-dir"))).toEqual({ ok: true, paths: [] });

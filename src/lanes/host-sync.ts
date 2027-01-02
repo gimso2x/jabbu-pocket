@@ -29,7 +29,7 @@ const REBUILT_DIRS = new Set([
 	"target",
 	"coverage",
 ]);
-const REBUILT_FILE = /(?:\.pyc|\.pyo|\.tsbuildinfo|(?:^|\/)\.DS_Store)$/;
+const REBUILT_FILE = /(?:\.pyc|\.pyo|\.tsbuildinfo|(?:^|\/)(?:\.DS_Store|next-env\.d\.ts))$/;
 const KEPT_SHOWN = 5;
 
 const HARNESS_STATE = ["doc/boulder.json", "doc/ulw-execute", "doc/super-run", "pr-body.md"];
