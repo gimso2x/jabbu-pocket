@@ -2,15 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { JabbuConfig } from "../src/config";
-import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
-import type { DaemonContext } from "../src/daemon/daemon-context";
-import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
-import { DiscordChannel } from "../src/discord/channel";
 import { secretsCwdProblem } from "../src/dispatch/secrets-cwd";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
-import { LaneManager } from "../src/lanes/manager";
-import { LaneInputError } from "../src/lanes/manager-constants";
 import { slugify } from "../src/lanes/manager-text";
 import { testRegexBounded } from "../src/lanes/signal-eval";
 import {
@@ -21,21 +14,12 @@ import {
 	SignalSyntaxError,
 	withoutCheckTail,
 } from "../src/lanes/signals";
-import { buildWorkStartTool } from "../src/lanes/tools";
 import { parseLaneTrigger } from "../src/lanes/trigger";
 import { laneTriggerRefusal, normalizeLaneTitle } from "../src/lanes/trigger-format";
 import { defaultGit } from "../src/lanes/verify";
 import { parseLaneAcceptance, resolveLaneRepo } from "../src/lanes/worktree";
-import { createLogger } from "../src/log";
-import type { ProcessRunner } from "../src/omp/process-runner-types";
-import { redact } from "../src/redact";
-import { IDLE_HOST_LOAD } from "../src/turn/host-resources";
-import { CHANNEL, makeHome, OWNER, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
-import { registryOf } from "./helpers/channels";
+import { CHANNEL, makeHome, type TestHome } from "./helpers/bot-home";
 import { cpuNow } from "./helpers/cpu-time";
-import type { FakeDiscordTransport } from "./helpers/discord-fake-transport";
-import { ROOMY_STATFS } from "./helpers/disk";
-import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { git, makeRepo } from "./helpers/git-fixtures";
 import { laneHarness, removeRepoAndWorktrees } from "./helpers/lane-harness";
 import { useTempDirs } from "./helpers/tracked-temp-dir";
@@ -75,8 +59,6 @@ function commitFile(cwd: string, file: string, content: string, message: string)
 }
 
 /** A Discord channel registry over `transport` for the test owner. */
-const ownerChannels = (transport: FakeDiscordTransport) =>
-	registryOf(new DiscordChannel(transport, { ownerUserId: OWNER }));
 
 test("#41: checkSignalsOf and withoutCheckTail stay linear on repeated [check: inputs", () => {
 	const repeatedOpen = "[check: ".repeat(10_000);
@@ -119,94 +101,6 @@ describe("qa-ac-lanes-tasks-ops", () => {
 
 describe("qa-ad-lanes-tasks", () => {
 	const FAKE_TOKEN = ["xoxb", "TEST", "1234567890"].join("-");
-
-	test("#28/#58: 모델 생략 시 config.model 기본 프로바이더를 쿼터 게이트로 확인한다", async () => {
-		const home = newHome("jabbu-qa28-");
-		const repo = makeRepo(repos);
-		const now = 1_795_500_000_000;
-		const resetAt = now + 3_600_000;
-		let config: JabbuConfig = {
-			...home.config,
-			agent: "omp",
-			model: "anthropic/claude-opus-5-5",
-			quotaGate: { holdPct: 95, pollMinutes: 5 },
-		};
-		const log = createLogger({ sink: () => undefined, clock: { now: () => now }, redact });
-		const ctx = {
-			get options() {
-				return { config } as unknown as DaemonContext["options"];
-			},
-			clock: { now: () => now },
-			log,
-		} as unknown as DaemonContext;
-		const runner: ProcessRunner = async () => ({
-			code: 0,
-			timedOut: false,
-			stdout: JSON.stringify({
-				reports: [
-					{
-						provider: "anthropic",
-						limits: [
-							{
-								label: "5h",
-								amount: { unit: "percent", usedFraction: 0.97 },
-								window: { id: "5h", label: "5h", resetsAt: resetAt },
-							},
-						],
-					},
-				],
-			}),
-		});
-		const gate = new DaemonQuotaGate(ctx, runner);
-		await gate.pollNow();
-		expect(gate.refusalFor(undefined)).toContain("프로바이더 쿼터 보류(anthropic:");
-
-		config = { ...config, model: "zai/glm-5.4" };
-		expect(gate.refusalFor(undefined)).toBeUndefined();
-
-		config = { ...config, model: "anthropic/claude-opus-5-5" };
-		const clock = { now: () => now };
-		const store = openBotStore(join(home.dir, "jabbu.db"), clock);
-		const sessionsRoot = join(home.dir, "sessions");
-		const sessions = new FakeSessionStore();
-		const transport = new WaitingDiscordTransport();
-		const router = new OriginRouter({
-			timezone: "Asia/Seoul",
-			store,
-			clock,
-			log,
-			sessionsRoot,
-			statusProvider: () => "",
-			driverFactory: (_origin, sessionDir) => new FakeOmpDriver({ sessionDir, store: sessions, holdTurns: true }),
-		});
-		const manager = new LaneManager({
-			timezone: "Asia/Seoul",
-			store,
-			channels: ownerChannels(transport),
-			clock,
-			log,
-			sessionsRoot,
-			hostLoad: IDLE_HOST_LOAD,
-			statfs: ROOMY_STATFS,
-			route: (record) => router.route(record),
-			stopWhenIdle: (origin) => router.mailbox(origin).stopWhenIdle(),
-			pauseTurn: (origin) => router.mailbox(origin).pauseTurn(),
-			resumePending: (origin) => router.mailbox(origin).resumePending(),
-			sessionDirFor: (origin) => sessionDirFor(sessionsRoot, origin, 1),
-			session: router.sessionOps(),
-			quotaRefusal: (model) => gate.refusalFor(model),
-		});
-		cleanups.push(async () => {
-			await router.close();
-			store.close();
-		});
-
-		const err = await manager
-			.start({ title: "기본 모델 보류", cwd: repo, channel: CHANNEL, risk: "L1" })
-			.catch((cause: unknown) => cause);
-		expect(err).toBeInstanceOf(LaneInputError);
-		expect(String((err as Error).message)).toContain("프로바이더 쿼터 보류(anthropic:");
-	});
 
 	test("#29: CRLF(\\r\\n) 포함 작업 트리거와 거절 검사가 브리프·상대경로를 올바르게 처리한다", () => {
 		expect(parseLaneTrigger("작업: 제목 @/tmp/proj\r\n첫 줄\r\n둘째 줄")).toEqual({
@@ -305,14 +199,6 @@ describe("qa-ad-lanes-tasks", () => {
 		expect(second.name).not.toBe(first.name);
 		expect(reused.reused).toBe(true);
 		expect(reused.name).toBe(first.name);
-	});
-
-	test("#60: jabbu_work_start force 파라미터 설명에 프로바이더 쿼터 보류가 포함된다", () => {
-		const h = newLaneHarness("jabbu-qa60-");
-		const tool = buildWorkStartTool(h.manager, CHANNEL, `discord/ch/${CHANNEL}`);
-		const forceDesc = (tool.parameters as { properties: { force: { description: string } } }).properties.force
-			.description;
-		expect(forceDesc).toContain("프로바이더 쿼터 보류");
 	});
 
 	test("#61: 이름에 '..'이 들어간 저장소 경로도 작업 레인이 허용한다", async () => {

@@ -1,5 +1,5 @@
 // The order that picks a conversation's model and thinking (`expectedOriginSettings`) seen from outside: the model its
-// child runs the turn on, the provider a limit hold is judged by, and what `!preset` answers.
+// child runs the turn on, and what `!preset` answers.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -10,7 +10,6 @@ import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
 import { presetCursorKey, resolveOriginPreset } from "../src/core/presets";
 import type { DaemonContext } from "../src/daemon/daemon-context";
 import { buildPresetTool } from "../src/daemon/daemon-preset-tool";
-import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
 import { createLogger, type Logger } from "../src/log";
 import { OmpDriverError } from "../src/omp/driver";
 import { redact } from "../src/redact";
@@ -165,12 +164,6 @@ describe("model order", () => {
 		return { model, thinking };
 	}
 
-	const judgedProvider = (): string | undefined =>
-		effectiveProviderOfOrigin(
-			{ store, options: { config } } as Parameters<typeof effectiveProviderOfOrigin>[0],
-			THREAD,
-		);
-
 	type Source = keyof typeof MODELS;
 	const SOURCES = Object.keys(MODELS) as Source[];
 
@@ -185,12 +178,11 @@ describe("model order", () => {
 		const present = SOURCES.filter((_, i) => (mask & (1 << i)) !== 0);
 		const winner = present[0];
 		const model = winner === undefined ? OMP_OWN : MODELS[winner];
-		test(`[${present.join(", ")}]: the turn and its limit hold go by ${winner ?? "omp's own model"}`, async () => {
+		test(`[${present.join(", ")}]: the turn runs on ${winner ?? "omp's own model"}`, async () => {
 			if (present.includes("config")) config.model = MODELS.config;
 			choose(present);
 
 			expect((await turn(makeRouter()))?.model).toBe(model);
-			expect(judgedProvider()).toBe(winner === undefined ? undefined : model.split("/")[0]);
 			expect(warnings).toEqual([]);
 		});
 	}
@@ -199,7 +191,6 @@ describe("model order", () => {
 		pin(CHANNEL, { model: MODELS.channelPin });
 		store.setCursor(presetCursorKey(THREAD), "thinkingOnly");
 		expect(await turn(makeRouter())).toEqual({ model: MODELS.channelPin, thinking: "high" });
-		expect(judgedProvider()).toBe("channel-pin");
 	});
 
 	test("a thread's own preset replaces the channel's whole: a model it does not name is config's", async () => {
@@ -207,7 +198,6 @@ describe("model order", () => {
 		store.setCursor(presetCursorKey(CHANNEL), "far");
 		store.setCursor(presetCursorKey(THREAD), "thinkingOnly");
 		expect(await turn(makeRouter())).toEqual({ model: MODELS.config, thinking: "high" });
-		expect(judgedProvider()).toBe("config");
 	});
 
 	for (const [preset, thinking] of [
@@ -222,27 +212,22 @@ describe("model order", () => {
 	}
 
 	describe("a model written without its provider", () => {
-		test("is the model the child reports under that name, and the limit hold goes by its provider", async () => {
+		test("is the model the child reports under that name", async () => {
 			store.setCursor(presetCursorKey(THREAD), "bare");
-			expect(judgedProvider()).toBeUndefined();
 			const router = makeRouter();
 			expect((await turn(router))?.model).toBe("only/solo");
 			expect((await turn(router))?.model).toBe("only/solo");
 			expect(drivers[0]?.calls.filter((call) => call.startsWith("setModel"))).toEqual([]);
 			expect(warnings).toEqual([]);
-			expect(judgedProvider()).toBe("only");
 		});
 
 		test("as the config default: a thread's own preset and back", async () => {
 			config.model = "solo";
 			const router = makeRouter();
 			await turn(router);
-			expect(judgedProvider()).toBe("only");
 			store.setCursor(presetCursorKey(THREAD), "near");
 			expect((await turn(router))?.model).toBe(MODELS.threadPreset);
-			expect(judgedProvider()).toBe("thread-preset");
 			store.deleteCursor(presetCursorKey(THREAD));
-			expect(judgedProvider()).toBe("only");
 			expect((await turn(router))?.model).toBe("only/solo");
 			expect(warnings).toEqual([]);
 		});
@@ -269,10 +254,8 @@ describe("model order", () => {
 			const router = makeRouter();
 			await turn(router);
 			store.setCursor(presetCursorKey(THREAD), "twin");
-			expect(judgedProvider()).toBeUndefined();
 			expect((await turn(router))?.model).toBe("only/solo");
 			expect(warnings).toHaveLength(1);
-			expect(judgedProvider()).toBeUndefined();
 		});
 
 		test.each([
@@ -427,23 +410,6 @@ describe("model order", () => {
 			expect((await turn(router))?.model).toBe(MODELS.threadPreset);
 			expect(modelCalls()).toHaveLength(tries);
 		});
-	});
-
-	test("a lane's limit hold goes by its pinned model, else by its worker model", () => {
-		config.model = MODELS.config;
-		store.insertLane({
-			name: "L-0001",
-			title: "lane",
-			threadRef: "300000000000000001:300000000000000002",
-			originKey: THREAD,
-			cwd: dir,
-			sessionDir: join(dir, "sessions", "lane"),
-			meta: { startedAt: 0, lastProgressAt: 0, steerSeq: 0, workerModel: "worker/model" },
-		});
-		store.setCursor(presetCursorKey(THREAD), "near");
-		expect(judgedProvider()).toBe("worker");
-		pin(THREAD, { model: MODELS.threadPin });
-		expect(judgedProvider()).toBe("thread-pin");
 	});
 
 	/** `command` sent by the owner in `originKey`, and what was answered. */

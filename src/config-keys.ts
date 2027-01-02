@@ -423,19 +423,6 @@ export type PresetConfig = Value<typeof preset>;
 const isPresetName = (name: string): boolean =>
 	/^[a-z0-9][a-z0-9._-]{0,31}$/i.test(name) && !["default", "reset", "off", "none"].includes(name.toLowerCase());
 
-/** 프로바이더별 쿼터 게이트 설정(`config.quotaGate`). */
-const quotaGate = obj({
-	holdPct: int(1, 100),
-	pollMinutes: int(1, 60),
-	providers: to(list(match(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/), { min: 1 }), (names) => [
-		...new Set(names.map((name) => name.toLowerCase())),
-	]),
-	/** `hold`(새 작업 차단, 기본값) 또는 `warn`(경보·기록 전용). */
-	mode: oneOf(["hold", "warn"]),
-});
-export type QuotaGateConfig = Value<typeof quotaGate>;
-export type QuotaGateMode = NonNullable<QuotaGateConfig["mode"]>;
-
 // Operations
 
 /** An ssh alias or `user@host`: never starts with `-` (no option injection), no spaces or shell characters. */
@@ -598,8 +585,6 @@ export const LIVE = {
 	/** A conversation of this many tokens resumed past its cache TTL starts a new session (0: off). Default `COLD_RESUME_ROTATE_DEFAULT_TOKENS`. */
 	// Each new conversation turn reads it through a getter, never a captured copy.
 	coldResumeRotateTokens: int(0),
-	/** Per-provider quota gate for new lanes. */
-	quotaGate,
 	// The daemon's sweep reads cron and since on every beat, so adding, changing or removing the block applies at once.
 	morningBrief,
 	// Each `!council` command reads it when it starts, never a captured copy.
@@ -724,6 +709,7 @@ export const REMOVED = {
 	workerAgy: removed(TASK_CONFIG_REMOVED),
 	routines: ignored(),
 	tern: ignored(),
+	quotaGate: ignored(),
 } satisfies Spec;
 
 export interface JabbuConfig extends Loaded<typeof LIVE>, Loaded<typeof RESTART>, Loaded<typeof CLI> {

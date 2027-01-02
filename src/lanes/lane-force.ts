@@ -17,7 +17,7 @@ interface LaneForceSeams {
 const FORCE_START_SUMMARY = "시작 거부 사유를 무시하고 레인을 강행 시작합니다";
 const FORCE_START_IMPACT = "승인하면 거부 사유를 무시하고 레인의 worktree와 워커를 시작합니다(중간에 실패할 수 있음)";
 
-/** A forced lane start past a capacity/quota/pool refusal asks the owner on a card; only an explicit 승인 counts,
+/** A forced lane start past a capacity/pool refusal asks the owner on a card; only an explicit 승인 counts,
  * and a freeze that began while the card was up stops the start. */
 export async function confirmLaneForce(
 	deps: LaneForceSeams,

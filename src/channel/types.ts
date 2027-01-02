@@ -28,13 +28,10 @@ export interface PeerInboundMessage {
 }
 
 /**
- * `held`: recorded but no turn runs now, so the adapter shows no ⏳ status or "🔄 title". `true`: nothing is shown (a
- * paused lane keeps the row); `"quota"`: a provider limit holds it, so it gets its 👀 now and its ⏳ when its turn starts.
+ * `held`: recorded but no turn runs now (a paused lane keeps the row), so the adapter shows no ⏳ status or "🔄 title".
  */
-type InboundResult = { duplicate?: boolean; held?: boolean | "quota" } | undefined;
+type InboundResult = { duplicate?: boolean; held?: boolean } | undefined;
 
-/** The ⏳ of a new message: at once, `"later"` with its turn (only the 👀 now), or never (a command, a drain). */
-export type StatusStart = boolean | "later";
 /** The adapter's whole view of the core. Owner input arrives through `onInbound`, peer bot input through `onPeerInbound`. */
 export interface CoreSink {
 	/**

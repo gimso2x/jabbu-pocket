@@ -78,11 +78,8 @@ export interface OriginRouterDeps extends RouterMailboxDeps {
 	restartProvider?: MailboxDeps["restartProvider"];
 	/** Whether an origin's work is held (a paused lane); passed per mailbox (`MailboxDeps.isHeld`). */
 	isHeld?: (originKey: string) => boolean;
-	/** Reason an origin's queued turns are held by a provider quota limit; absent when open. */
-	quotaHoldReason?: (originKey: string) => string | undefined;
 	/** Passed to every mailbox: live `turnTimeouts` for the A-1 first-event stall (`MailboxDeps.turnTimeouts`). */
 	turnTimeouts?: MailboxDeps["turnTimeouts"];
-	onQuotaError?: MailboxDeps["onQuotaError"]; // a turn/send failed with a provider quota/rate-limit error
 	/** Whether the bot is frozen; passed to every mailbox (`MailboxDeps.isFrozen`). */
 	isFrozen?: MailboxDeps["isFrozen"];
 	/** A held origin's driver started working on its own; passed per mailbox (`MailboxDeps.onHeldWork`). */
@@ -119,7 +116,6 @@ export class OriginRouter {
 			const {
 				sessionsRoot,
 				isHeld,
-				quotaHoldReason,
 				initialTodos,
 				launchRefusal,
 				onLaunchRefused,
@@ -134,7 +130,6 @@ export class OriginRouter {
 				sessionDirFor: (key, epoch) => sessionDirFor(sessionsRoot, key, epoch),
 				isDraining: () => this.draining,
 				...(isHeld === undefined ? {} : { isHeld: () => isHeld(originKey) }),
-				...(quotaHoldReason === undefined ? {} : { quotaHoldReason: () => quotaHoldReason(originKey) }),
 				...(initialTodos === undefined ? {} : { initialTodos: () => initialTodos(originKey) }),
 				...(launchRefusal === undefined ? {} : { launchRefusal: (driver) => launchRefusal(originKey, driver) }),
 				...(onLaunchRefused === undefined ? {} : { onLaunchRefused: (reason) => onLaunchRefused(originKey, reason) }),

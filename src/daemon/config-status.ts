@@ -74,7 +74,6 @@ export interface ConfigReloadDeps {
 	apply(next: JabbuConfig): void;
 	log: Logger;
 	store: Pick<Store, "setLogChannel" | "setAlertChannel" | "setPeerCallPolicy"> | undefined;
-	quota: { maybePoll(): void } | undefined;
 	broker: Pick<ApprovalBroker, "setEscalationChannel"> | undefined;
 	adapters: Pick<Map<ChatPlatform, ChannelAdapter>, "get">;
 	status: ConfigStatusTracker;
@@ -132,7 +131,6 @@ export function runConfigReload(deps: ConfigReloadDeps, trigger: ReloadTrigger):
 		step("alertChannelId", () => deps.store?.setAlertChannel({ discord: discord?.alertChannelId }));
 		if (plan.changed.includes("peerSilenceAlert"))
 			step("peerSilenceAlert", () => deps.store?.setPeerCallPolicy(peerCallPolicyOf(plan.next)));
-		if (plan.changed.includes("quotaGate")) step("quotaGate", () => deps.quota?.maybePoll());
 		step("escalationChannelId", () => deps.broker?.setEscalationChannel({ discord: discord?.escalationChannelId }));
 		// The reload-carried Discord policy: `channels.discord`'s connection keys plus the top-level peer hop cap.
 		step("channels.discord", () => deps.adapters.get("discord")?.setChannelPolicy(discordPolicyOf(plan.next)));

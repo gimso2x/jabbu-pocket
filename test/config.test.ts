@@ -1524,7 +1524,6 @@ describe("config", () => {
 			["council", { council: { models: ["a/one", "b/two"] } }],
 			["agyAccounts", { agent: "agy", agyAccounts: { dir: "/srv/agy" } }],
 			["presets.fast", { presets: { fast: { model: "a/one" } } }],
-			["quotaGate", { quotaGate: {} }],
 			["dashboard", { dashboard: { port: 8080 } }],
 			["dashboard.opsStatus", { dashboard: { port: 8080, opsStatus: { command: ["ops"] } } }],
 			["dashboard.usageLimits", { dashboard: { port: 8080, usageLimits: {} } }],

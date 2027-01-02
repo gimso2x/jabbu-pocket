@@ -115,7 +115,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/lanes/`, `src/dispatch/` | 작업 위임: 작업 레인(worktree·검사 판정·PR·머지), `jabbu_dispatch`, 원격 호스트 위임, `!council`, `!repair` 격리 진단 (파일: 공개 함수만 단계로 잇는 `manager.ts`, 레인 관리자의 잠금과 상태가 모두 사는 `core.ts`, 단계 함수 `manager-start.ts`(시작)·`manager-settle.ts`(완료 판정과 닫기)·`manager-announce.ts`(리뷰와 카드)·`manager-landing.ts`(반영·폐기)·`manager-tick.ts`(주기 작업), 반영의 끝 `finishLanding`이 있는 `manager-result.ts`, `checker.ts`, `tool.ts`, `council.ts`, `repair.ts`) |
 | `src/monitors/` | cron·at·script 트리거 모니터 (파일: `scheduler.ts`, `spec.ts`) |
 | `src/turn/` | 턴마다 코어가 부르는 계산: 비용·턴 상한, 캐시 감시, 시작 여유, 사용량 읽기 (파일: `cost-cap.ts`, `turn-cap.ts`, `cache-monitor.ts`) |
-| `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트와 한도 회복. 건강 게이트는 하나마다 판정 함수 하나이고 `gates.ts`가 모은다. `key=value` 표지 파일은 `stamp.ts`가 읽는다 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`, `quota-recovery.ts`, `stamp.ts`) |
+| `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결. 건강 게이트는 하나마다 판정 함수 하나이고 `gates.ts`가 모은다. `key=value` 표지 파일은 `stamp.ts`가 읽는다 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `stamp.ts`) |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판. 공용 읽기는 `file-tail.ts`(파일 끝), `conversation-page.ts`(대화 쪽 나누기), `session-records.ts`(세션 기록 한 줄), `read-db.ts`(열어 둔 장부)에 있다 (파일: `server.ts`, `snapshot.ts`, `file-tail.ts`, `conversation-page.ts`, `session-records.ts`, `read-db.ts`) |
 | `src/review/`, `src/wiki/` | 개선 후보 장부 접기·실험 장부 보관·`omp sync`의 스킬 파일 보호, 위키 노트 outbox |
 | `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `collect.ts`, `render.ts`) |
@@ -180,7 +180,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- |
 | I1 | inbound 행은 omp 턴에 많아야 한 번 들어간다(`src/core/mailbox-sending.ts`의 write-ahead `sending`). 닿았을 수 있는 행은 `uncertain`으로 남고 자동 재전송하지 않는다. 부팅 복구만 `sending` 행을 세션 파일 증거(보내기 직전의 `entry_cursor` 뒤 entry, 다른 omp 프로세스의 점유 확인)로 가른다: 닿았음이 증명된 행은 `dispatched`로 되돌려 같은 복구가 답이나 끊김 공지로 정리하고, 닿지 않았음이 증명된 행은 재전송 기록(`uncertain_reason = boot_resend`)을 쓴 뒤 `pending`으로 돌려 행마다 한 번만 자동 재전송하며, 증거가 모자라면(entry를 남기지 않을 수 있는 omp 명령 `/…` 포함) `uncertain`이다. 푸는 길은 오너의 `!queue retry`·`!queue close`와, 도구를 안 부르고 실패했음이 세션 기록으로 증명될 때의 자동 닫기(`src/core/tool-free-recovery.ts`)뿐이다. 살아 있는 자식에 대한 런타임 park는 바뀌지 않는다 (지키는 곳: `src/daemon/recovery.ts`, `src/core/mailbox-boot-proof.ts`) | TLA+ `DispatchAtMostOnce`, `test/mailbox-sending.test.ts`, `test/boot-send-proof.test.ts` |
 | I2 | pending 행은 결국 pending을 벗어난다(재시작 drain 중 들어온 행 포함). 동결 중인 자율 행은 풀릴 때까지 기다린다. `resumePending`을 시작 시와 60초마다(`src/daemon/daemon-pending-sweep.ts`) 부른다 (지키는 곳: `src/core/mailbox.ts`(`resumePending`)) | TLA+ `NoLostRow` |
-| I3 | 한 origin의 새 턴은 받은 순서대로 시작하고 동시에 하나뿐이다. 순서 예외: 동결·쿼터로 보류된 행, 턴이 빌 때까지 기다리는 피어·!followup·`[자동 후속]` 행, 끼어들기 상한(4개) 초과로 다음 턴으로 넘긴 글, 명령, `!queue retry`로 되살린 행. 재시작 이어가기 행(`cut-<id>`)은 끊긴 턴의 자리에서, 재시작 동안 기다린 글보다 먼저 간다. 끊긴 턴 뒤에 온 `!stop`·`!new`가 같은 스레드에서 기다리고 있으면 이어가기 행을 만들지 않고(이미 있으면 버리고) 끊긴 행을 그 명령으로 닫는다 (지키는 곳: `src/core/mailbox.ts`(단일 promise 체인), `src/daemon/recovery.ts`(`heldCancelOf`)) | TLA+ `OriginFifo`·`SingleTurnPerOrigin` |
+| I3 | 한 origin의 새 턴은 받은 순서대로 시작하고 동시에 하나뿐이다. 순서 예외: 동결로 보류된 행, 턴이 빌 때까지 기다리는 피어·!followup·`[자동 후속]` 행, 끼어들기 상한(4개) 초과로 다음 턴으로 넘긴 글, 명령, `!queue retry`로 되살린 행. 재시작 이어가기 행(`cut-<id>`)은 끊긴 턴의 자리에서, 재시작 동안 기다린 글보다 먼저 간다. 끊긴 턴 뒤에 온 `!stop`·`!new`가 같은 스레드에서 기다리고 있으면 이어가기 행을 만들지 않고(이미 있으면 버리고) 끊긴 행을 그 명령으로 닫는다 (지키는 곳: `src/core/mailbox.ts`(단일 promise 체인), `src/daemon/recovery.ts`(`heldCancelOf`)) | TLA+ `OriginFifo`·`SingleTurnPerOrigin` |
 | I4 | 전달은 많아야 한 번 `confirmed`. Discord 답이 불확실하게 끝나면 그 스레드·채널 이력에서 이 봇이 시도 시각(시계 오차 5분 전) 뒤에 올린 메시지(webhook 아님, 일반 글 type 0 또는 같은 대상에 단 답글 type 19)로 본문·embed가 렌더 결과와 정확히 같은 것을 찾는다: 정확히 하나면(같은 대상에 본문·embed가 같은 다른 확인된 전달이 대조 창 안에 있으면 확정하지 않고 모름으로 둔다) 그 id로 `confirmed`(방금 실패한 한 파트만 확정으로 보고, 남은 파트가 있으면 그 진행을 원장에 먼저 쓴 뒤 거기서부터 이어서 보낸다), 0건이고 시도 시각에서 시계 오차만큼 뺀 범위까지 끝까지 읽었으며 같은 행에 자동 재전송 표지가 없을 때만 원장에 `auto_resend`를 먼저 쓰고 한 번 다시 보낸다. 2건 이상·같은 본문의 앞 파트가 있어 구분 못 함·못 읽음(권한 없음, 빈 페이지, 범위 부족)·순서 이상·봇 계정 불일치는 `failed_ambiguous`로 남아 오너(`ack`·`resend`)만 옮긴다. 429는 시도 횟수를 올리지 않는다. 확정 실패 5회, 또는 만든 지 24시간(429 대기 중이어도)이면 `expired` (지키는 곳: `src/store/transitions.ts`(`transitionDelivery`), `src/channel/pump.ts`, `src/discord/history-match.ts`) | TLA+ `DeliveryAtMostOnce`, `test/store-transitions.prop.test.ts`, `test/discord-delivery.test.ts` |
 | I5 | 장부 상태는 정해진 전이로만 바뀐다(`INBOUND_TRANSITIONS`, `transitionDelivery`, `src/store/transitions.ts`). 새 상태·전이는 표와 TLA+ 모델을 같이 고친다 | `test/store-transitions.prop.test.ts`, `test/inbound-sending.test.ts` |
 | I6 | 스키마(표·컬럼·인덱스)를 바꾸면 `SCHEMA_VERSION`(`src/store/schema-version.ts`)을 1 올린다. 더 새 스키마 DB는 쓰기 열기에서 `newer_schema`로 거부한다 (지키는 곳: `src/store/db-schema.ts`) | `test/schema-version.test.ts` |
@@ -241,7 +241,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | --- | --- | --- | --- |
 | 채널 어댑터 | `ChannelAdapter`(`src/channel/adapter.ts`)·`ChannelPort`(`src/channel/port.ts`) 구현. 전달은 공용 펌프(`src/channel/pump.ts`)에 플랫폼별 보내기 함수만 넘긴다 | origin 키의 플랫폼(`src/core/origin-key.ts`), 테스트 전송 | 어댑터에서 장부 상태 직접 바꾸기, 자기만의 재시도 루프 |
 | 에이전트 드라이버 | `OmpSessionDriver`(`src/omp/driver.ts`) 구현, 팩토리 `src/daemon/bot-driver.ts` | 가짜 드라이버(`test/helpers/fake-driver.ts`)와 같은 계약 시험 | 메일박스가 드라이버 종류를 알게 하기 |
-| 모델 공급자 | jabbu에 공급자 코드는 없다. omp 설정으로 더한다. jabbu는 캐시 TTL(`src/turn/cache-monitor.ts`)·쿼터 게이트(`src/ops/quota-gate.ts`)에서만 공급자 이름을 안다 | 그 두 곳 | 공급자 API 직접 호출 |
+| 모델 공급자 | jabbu에 공급자 코드는 없다. omp 설정으로 더한다. jabbu는 캐시 TTL(`src/turn/cache-monitor.ts`)에서만 공급자 이름을 안다 | 그곳 | 공급자 API 직접 호출 |
 | 호스트 도구 | `HostToolDef`(`src/safety/host-tools.ts`), 대화 종류별 선택은 `src/daemon/daemon-host-tools.ts` | 피어가 건드린 대화의 축소 목록, 사용 설명서, §8 `host-tools` | 바닥글과 같은 규칙을 설명에 적기(I26), 승인 없이 밖으로 나가는 도구 |
 | 모니터 트리거 | `src/monitors/spec.ts`, `src/monitors/scheduler.ts` | 슬롯 한 번(I20), 동결(I18) | 모델 없이 끝낼 트리거에 턴 끼우기(I27) |
 | 채팅 명령 | `src/core/types.ts`(`COMMAND_TEXT`·`parseCommand`), `src/core/mailbox-commands.ts` | 사용 설명서 명령 표, §8 `chat-commands` | 피어 봇 글을 명령으로 읽기(I8) |
@@ -310,7 +310,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | **편하다** | | | | |
 | CLI 최상위 명령 (`cli-commands`) | 26 | 26 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 13 | 13 | `COMMAND_TEXT`의 키 수 | `bun run check` |
-| 설정 최상위 키 (`config-root-keys`) | 43 | 43 | `src/config-keys.ts`가 선언한 최상위 키 수 | `bun run check` |
+| 설정 최상위 키 (`config-root-keys`) | 42 | 42 | `src/config-keys.ts`가 선언한 최상위 키 수 | `bun run check` |
 | 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 20 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |
@@ -362,7 +362,7 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | D5 | 대화(origin)마다 직렬 액터 하나, 대화끼리는 독립 |
 | D6 | 데몬은 홈마다 하나, 여러 봇은 홈을 나눈다 |
 | D7 | 승인 카드는 되돌리기 어렵거나 밖으로 나가는 일에만. 되돌릴 수 있는 일은 하고 되돌리는 법을 보고한다 |
-| D8 | 건강 게이트와 하루 비용 상한은 알리기만 한다. 멈추는 것은 동결(자율 행), 쿼터 게이트(한도에 닿은 공급자의 새 레인 시작), 턴 비용 상한의 3배(그 턴)뿐이다 |
+| D8 | 건강 게이트와 하루 비용 상한은 알리기만 한다. 멈추는 것은 동결(자율 행)과 턴 비용 상한의 3배(그 턴)뿐이다 |
 | D9 | 계층·줄 수·패턴은 기준선 + 악화 금지. 기준선은 내려가기만 한다 |
 | D10 | 문서의 사실은 기계가 코드와 대조한다 |
 | D11 | 긴 일은 대화 밖(작업 레인)으로 떼고 완료는 커밋과 다시 돌린 검사로 판정한다 |

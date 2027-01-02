@@ -71,7 +71,7 @@ describe("cli-help", () => {
 		"drain",
 		"deliveries",
 		"omp",
-		"quota",
+		"agy",
 		"restore",
 		"reload",
 		"monitors",
@@ -130,7 +130,7 @@ describe("cli-help", () => {
 
 		test("--help after a subcommand stays a usage error", async () => {
 			const runs = await Promise.all([
-				runMain(home.dir, ["quota", "status", "--help"]),
+				runMain(home.dir, ["agy", "unblock", "--help"]),
 				runMain(home.dir, ["monitors", "list", "--help"]),
 			]);
 			for (const run of runs) {

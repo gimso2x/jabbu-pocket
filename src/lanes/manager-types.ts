@@ -6,7 +6,6 @@ import type { InboundRecord, MailboxClock } from "../core/types";
 import type { Logger } from "../log";
 import type { LaneModelTiers } from "../model-tiers";
 import type { FreezeState } from "../ops/freeze";
-import type { QuotaRefusalCheck } from "../ops/quota-gate";
 import type { ApprovalDetail, ApprovalOrigin, ApprovalResult } from "../safety/approval";
 import type { Store } from "../store/db";
 import type { LaneRow, LaneStatus } from "../store/lane-rows";
@@ -82,7 +81,7 @@ export interface LaneManagerDeps {
 	verify?: (evidence: ClaimEvidence, cwd: string, baseSha?: string, baseBranch?: string) => Promise<VerifyResult>;
 	/** Worktree creation and `[check: …]` runs on this machine (test seam; default `createLaneHostOps()`). */
 	hostOps?: LaneHostOps;
-	/** The approval card of an external PR publish, a forced lane start past a capacity/quota refusal and an inconclusive-check override (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` and a forced start are refused, an override is not asked. */
+	/** The approval card of an external PR publish, a forced lane start past a capacity refusal and an inconclusive-check override (`ApprovalBroker.ask`, lane thread as `origin`). Absent: `PR 게시` and a forced start are refused, an override is not asked. */
 	requestApproval?(request: {
 		channel: string;
 		summary: string;
@@ -132,7 +131,6 @@ export interface LaneManagerDeps {
 	hostLoad?: Partial<HostLoadReader>; // Start-capacity memory reader test seam; a refusal throws, `force` passes.
 	statfs?: StatfsReader;
 	hostSessions?: SessionCeilingGate;
-	quotaRefusal?: QuotaRefusalCheck;
 	/** Config `hostTools.extraDenyCommands`, read at every lane brief gate (live on reload). */
 	extraDenyCommands?: () => readonly string[] | undefined;
 }

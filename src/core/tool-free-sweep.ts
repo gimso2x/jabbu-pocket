@@ -10,8 +10,6 @@ import { tryCloseToolFreeFromFile } from "./tool-free-recovery";
 export async function sweepUncertainRows(
 	deps: Pick<MailboxDeps, "store" | "log" | "originKey">,
 	driver: OmpSessionDriver | undefined,
-	model: string | undefined,
-	onProviderLimit: (threadRef: string, reason: string, model: string | undefined) => void,
 ): Promise<void> {
 	const uncertain = deps.store.listInbound({ originKey: deps.originKey, state: "uncertain" });
 	if (uncertain.length === 0) return;
@@ -26,8 +24,5 @@ export async function sweepUncertainRows(
 			return;
 		}
 	}
-	for (const row of uncertain) {
-		const proof = tryCloseToolFreeFromFile(deps.store, deps.log, row, sessionFile, "post_turn");
-		if (proof?.failureKind === "provider_limit") onProviderLimit(row.threadRef, proof.reason, model);
-	}
+	for (const row of uncertain) tryCloseToolFreeFromFile(deps.store, deps.log, row, sessionFile, "post_turn");
 }

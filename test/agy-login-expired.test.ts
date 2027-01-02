@@ -3,9 +3,8 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { JabbuConfig } from "../src/config";
 import { openBotStore } from "../src/core/origin";
+import { AGY_LOGIN_POLL_MS, AgyLoginWatch, pollAgyLoginExpired, shouldPollAgy } from "../src/daemon/daemon-agy-login";
 import type { DaemonContext } from "../src/daemon/daemon-context";
-import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
-import { pollAgyLoginExpired, shouldPollAgy } from "../src/daemon/daemon-quota-agy";
 import { createLogger } from "../src/log";
 import type { ProcessRunner, RunProcessResult } from "../src/omp/process-runner-types";
 import {
@@ -14,7 +13,6 @@ import {
 	classifyAgyLogin,
 	evaluateAgyLoginExpired,
 } from "../src/ops/agy-login-expired";
-import { DEFAULT_QUOTA_POLL_MINUTES } from "../src/ops/quota-gate";
 import type { UsageAccount } from "../src/ops/usage-limits-agy";
 import { redact } from "../src/redact";
 import type { Store } from "../src/store/db";
@@ -282,37 +280,36 @@ describe("pollAgyLoginExpired", () => {
 		expect(cursorNames()).toEqual(["acct1"]);
 	});
 
-	test("quotaGate 없는 agy 데몬: usageLimitsRun 으로 돌고 idle() 이 끝까지 기다린다", async () => {
+	test("agy 데몬: usageLimitsRun 으로 돌고 idle() 이 끝까지 기다린다", async () => {
 		writeAccounts(["acct1"]);
 		responses = { acct1: expiredOut() };
 		usageLimitsRun = run;
-		const gate = new DaemonQuotaGate(makeCtx());
-		gate.maybePoll();
-		await gate.idle();
+		const watch = new AgyLoginWatch(makeCtx());
+		watch.maybePoll();
+		await watch.idle();
 		expect(runs).toBeGreaterThan(0);
 		expect(cursorNames()).toEqual(["acct1"]);
 		const after = runs;
 		// 주기가 안 지났으면 다시 돌지 않는다
-		gate.maybePoll();
-		await gate.idle();
+		watch.maybePoll();
+		await watch.idle();
 		expect(runs).toBe(after);
-		now += DEFAULT_QUOTA_POLL_MINUTES * 60_000;
-		gate.maybePoll();
-		await gate.idle();
+		now += AGY_LOGIN_POLL_MS;
+		watch.maybePoll();
+		await watch.idle();
 		expect(runs).toBeGreaterThan(after);
 	});
 });
 
 describe("shouldPollAgy", () => {
 	const base = { agent: "agy", agyAccounts: { dir: "/tmp/agy-accounts" } };
-	const poll = DEFAULT_QUOTA_POLL_MINUTES * 60_000;
+	const poll = AGY_LOGIN_POLL_MS;
 	const now = 10 * poll;
 	const cfg = (extra: Record<string, unknown> = {}): JabbuConfig => ({ ...base, ...extra }) as unknown as JabbuConfig;
 
-	test("agy + agyAccounts + 주기 경과면 quotaGate 없이도 true", () => {
+	test("agy + agyAccounts + 주기 경과면 true", () => {
 		expect(shouldPollAgy(cfg(), false, now, 0)).toBe(true);
 		expect(shouldPollAgy(cfg(), false, now, now - poll)).toBe(true);
-		expect(shouldPollAgy(cfg({ quotaGate: { mode: "warn" } }), false, now, 0)).toBe(true);
 	});
 
 	test("agent 가 omp·agyAccounts 없음·진행 중·주기 미경과면 false", () => {

@@ -141,7 +141,6 @@ chmod 600 ~/.jabbu/secrets/*
 | `recallEnabled` | 아니요 | `false`면 새 턴 프롬프트에 지난 대화 회상을 안 붙입니다(기본 `true`, [대화](usage.md#대화)의 "지난 대화 회상") |
 | `costCap` | 아니요 | 비용 상한(omp 정가 환산, 실제 청구액 아님). `{"turnUsd": 20, "dailyUsd": 300}`, 양수만, 키가 없으면 그 상한은 꺼짐. `turnUsd`에 닿으면 그 스레드에 경고 한 번(턴은 계속, 모니터 턴은 로그만), 2.5배에서 실행 중인 턴에 마무리·체크포인트 안내를 한 번 보내고 3배를 넘으면 남은 하위 에이전트까지 멈춥니다(하위 에이전트·자기 세션의 압축·확장 호출 비용 포함). 다음 메시지는 같은 세션으로 이어집니다. `dailyUsd`는 `timezone` 기준 하루 합계(하위 에이전트 포함, 턴 도중 죽은 턴도 한 번 포함)이며 넘으면 `cost_cap` 게이트가 열려 오너에게 알립니다(아무것도 멈추지 않고 자정에 닫힘). reload |
 | `turnTimeouts` | 아니요 | 첫 응답 대기 타임아웃(초). 기본 `{"firstEventSeconds": 60, "monitorFirstEventAbortSeconds": 180}`. 아래 [`turnTimeouts`](#turntimeouts) |
-| `quotaGate` | 아니요 | 공급자별 쿼터 게이트 `{"holdPct": 95, "pollMinutes": 5, "providers": ["anthropic", "zai"], "mode": "hold"}`(모두 선택). 아래 [`quotaGate`](#quotagate) |
 | `morningBrief` | 아니요 | `{"cron": "0 9 * * *", "since": "24h", "channel": "<Discord 채널 id>"}`(모두 선택, 블록을 두면 켜짐). `timezone`의 cron 시각마다 [아침 브리핑](monitors.md#아침-브리핑)을 모델 턴 없이 `channel`(없으면 `channels.discord.alertChannelId`, 그것도 없으면 오너 홈 대화)로 보냅니다. `since`는 훑을 기간(`30m`·`12h`·`2d`, 기본 `24h`). reload |
 | `council` | 아니요 | `!council` 설정 `{"models": ["anthropic/claude-sonnet-5", "openai/gpt-5"], "synthModel": "openai/gpt-5", "critiqueRounds": 1, "timeoutSec": 600}`. 아래 [`council`](#council) |
 | `wikiNotes` | 아니요 | 위키 세션 노트 `{"client": "<위키 클라이언트 루트>", "agentDir": "<omp agent dir>", "repos": ["/절대경로/저장소", …]}`. 아래 [`wikiNotes`](#wikinotes) |
@@ -155,7 +154,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 - 없어진 옛 키(webhook 리스너·watcher·턴 스냅샷·커밋 이메일·오너 웹 대화)가 남아도 `unknown_key`·`config_key_ignored` 경고만 남기고 뜹니다. `lanes.completionNudges`(없어진 자동 재촉)와 `taskAutoLand`의 없어진 커밋 이메일 키도 같습니다(`config_warning` `reason=config_key_ignored`). omp 쪽 `thinking`이 모르는 값이면 `reason=unknown_thinking_level` 경고입니다.
 - `offsite.remoteDir`의 연속 슬래시는 하나로 접고 파일 앞 UTF-8 BOM은 무시합니다.
-- 저장소(`taskAutoLand`·`lanes`)·overlay·토큰 파일이 있는지는 데몬 기동과 `doctor`만 봅니다. `backup`·`gc`·`gates`·`status`·`dashboard`·`monitors`·`quota`·`omp`·`lanes attach`는 그 파일이 없어도 돌고, 깨진 JSON과 틀린 값은 똑같이 거부합니다.
+- 저장소(`taskAutoLand`·`lanes`)·overlay·토큰 파일이 있는지는 데몬 기동과 `doctor`만 봅니다. `backup`·`gc`·`gates`·`status`·`dashboard`·`monitors`·`omp`·`lanes attach`는 그 파일이 없어도 돌고, 깨진 JSON과 틀린 값은 똑같이 거부합니다.
 - 읽을 수 없으면(디렉터리·권한) `config_unreadable: <경로> (<errno>)`, 파일이 없을 때만 `config_missing`. JSON 문법 오류와 같은 키 중복은 `config_invalid_json`, 홈이 없거나 0700이 아니면 `home_missing`·`home_permissions`입니다.
 
 #### `promptLanguage`
@@ -243,18 +242,10 @@ chmod 600 ~/.jabbu/secrets/*
 - `monitorFirstEventAbortSeconds`(30~1200): 모니터 턴이 무출력으로 이 시간을 넘기면 거는 조기 중단 한도(20분 누적 침묵 중단보다 먼저, 세션 검증(probe) 뒤 중단).
 - `!status`의 stall 표시와 `stall_alert`·`stall_escalated` 로그에 국면(`first_event`/`stream`)이 나옵니다. reload.
 
-#### `quotaGate`
-
-- `holdPct` 1~100(기본 95), `pollMinutes` 1~60(기본 5), `providers` 공급자 이름 배열(비면 안 됨, 생략하면 모든 공급자), `mode` `"hold"`(기본)·`"warn"`(경보·스냅샷 기록 전용, 차단 안 함). 범위 밖은 `config_invalid field=quotaGate.<키>`.
-- `omp usage --json`을 주기 조회해 기준치 이상인 공급자의 **새 작업 레인 시작만** 보류합니다. 다른 공급자·기존 세션 재개는 통과.
-- 사용량이 내려가거나 초기화 시각이 지나면 자동 해제(실패 시 fail-open, `resetsAt` 없으면 최대 5시간). 수동 해제 `jabbu-pocket quota lift [provider] [--minutes N]`(=`jb quota lift`, 기본 60분 동안 임시 해제, `quota clear [provider]`로 해제 취소). 마지막으로 읽은 한도 정보가 60분 넘게 묵었으면 거절 문구 끝에 `⚠️ 한도 정보 N분 전 것`이 붙습니다(보류는 풀지 않음).
-- 대화 턴이 공급자 한도 오류(`429` 등)로 실패해도 그 공급자 대기열을 보류하고 `omp usage --json`으로 여유 회복이 확인되면 자동 재개합니다. `!model`로 다른 공급자 모델로 바꾸거나 `quota lift`를 써도 즉시 풀립니다. 공급자 없이 적은 모델은 그 대화가 한 턴 돈 뒤 omp가 알려 준 공급자로 판정하고, 레인 스레드는 `!model`로 고정한 모델을 레인 등급의 모델보다 먼저 봅니다.
-- `holdPct` 아래여도 창 평균 속도로 초기화 전에 바닥날 한도는 창마다 한 번 알립니다(`mode: "warn"`이면 막지 않고 알림만). 같은 조회의 `disabledCredentials`(OAuth 자격증명 비활성)도 공급자당 한 번 알립니다. reload.
-
 #### `council`
 
 - `models`(필수): omp 모델 id 2~4개(중복 불가). `fallbacks`: `{"참여 모델": "대체 모델"}`로, 독립 답변이 실패(한도 소진·시간 초과 등)하면 대체 모델로 한 번 다시 묻습니다(키는 `models` 안, 값은 `models` 밖). `noToolModels`: 도구 호출을 못 하는 텍스트 전용 모델 id 배열(`--tools` 대신 `--no-tools`, omp 기본 시스템 안내문은 짧은 검토자 안내문으로 바꾸고 안전 바닥글은 그대로 붙임). 이 모델들의 사용자 글은 20,000바이트까지라, 넘으면 참여자마다 몫을 나눠 모두의 답을 줄여 넣고 결과에 줄인 것을 적습니다.
-- `synthModel`: 종합 모델(기본 `models[0]`, 실패해 대체됐으면 대체 모델). 종합 모델이 답이나 비판에 실패했거나 쿼터 보류 중이면 답한 다른 모델이 종합하고 결과에 바꾼 이유를 적습니다([고르는 순서](usage.md#council-협의)). `critiqueRounds`: `0`(비판 생략)·`1`(기본). `timeoutSec`: 모델 호출 하나당 10~3600초(기본 600). reload.
+- `synthModel`: 종합 모델(기본 `models[0]`, 실패해 대체됐으면 대체 모델). 종합 모델이 답이나 비판에 실패했으면 답한 다른 모델이 종합하고 결과에 바꾼 이유를 적습니다([고르는 순서](usage.md#council-협의)). `critiqueRounds`: `0`(비판 생략)·`1`(기본). `timeoutSec`: 모델 호출 하나당 10~3600초(기본 600). reload.
 
 #### `wikiNotes`
 

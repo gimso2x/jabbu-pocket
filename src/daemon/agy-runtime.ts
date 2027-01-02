@@ -87,10 +87,6 @@ export const agyRuntime: AgentRuntime = {
 		}
 	},
 
-	resolveDefaultProvider(provider: string | undefined): string | undefined {
-		return provider === undefined || provider === "agy" ? "agy" : provider;
-	},
-
 	createDriver(input: CreateOriginDriverInput): OmpSessionDriver {
 		const { deps, config, origin, sessionDir, systemPrompt, unattended, mcpReg } = input;
 		const overlayConfig = config.ompConfigOverlay;

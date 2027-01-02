@@ -21,9 +21,7 @@ bun src/main.ts check-backup-migrates <백업 db 경로> [--home <dir>]   # 이 
 bun src/main.ts freeze [--reason <이유>]  # 킬스위치: ~/.jabbu/FROZEN 작성
 bun src/main.ts unfreeze          # FROZEN 삭제, 해제 시각을 ~/.jabbu/unfrozen-at에 기록. 홈이 없으면 freeze처럼 1
 bun src/main.ts reload            # 실행 중인 데몬이 config.json을 다시 읽음(SIGHUP과 같음)
-bun src/main.ts quota status [--json]            # 프로바이더별 쿼터 보류·수동 해제 상태 조회(한도 정보가 60분 넘게 묵었으면 줄 끝에 stale_min=<분>)
-bun src/main.ts quota lift [provider] [--minutes N] # 지정 프로바이더(생략 시 전체) 쿼터 보류 한시 해제(기본 60분, 최대 1440분). agy 봇이면 막힌 계정도 푼다(이름을 주면 그 계정만)
-bun src/main.ts quota clear [provider]           # 수동 쿼터 해제 삭제
+bun src/main.ts agy unblock [account]         # agy 봇의 한도 소진 계정을 초기화 시각 전에 다시 쓰게 풉니다(계정을 생략하면 전부)
 bun src/main.ts daemon            # 데몬 본체(systemd 서비스가 실행)
 bun src/main.ts inject --origin discord/dm/<ID>|discord/ch/<ID> --as-owner --text "…" [--quoted "…"] [--thread <메시지 ID>] [--followup-id <id>]
                                   # 로컬 소켓으로 오너 메시지 주입(시험용·자동 후속, 답은 실제 Discord에 올라감). --thread: 그 스레드(루트 ts·Discord 스레드 ID, DM은 그 메시지)의 답글로.
@@ -60,7 +58,7 @@ journalctl --user -u jabbu -f
   2. 데몬이 꺼진 상태에서 그 코드가 만든 백업으로 `bun src/main.ts restore <백업 db 경로> --yes`를 실행합니다.
 
 - **CLI 입력 오류**: 모르는 옵션·값 없는 옵션·`--days -1`처럼 `-`로 시작하는 값은 `<명령>: <사유> (jabbu-pocket --help)` 한 줄과 종료 코드 2로 거부됩니다(음수는 `--days=-1`).
-  - `<명령> --help`(다른 인자 없이)는 usage를 stdout에 내고 0, `quota lift --help`처럼 하위 명령 뒤의 `--help`는 2입니다.
+  - `<명령> --help`(다른 인자 없이)는 usage를 stdout에 내고 0, `agy unblock --help`처럼 하위 명령 뒤의 `--help`는 2입니다.
   - `reload`는 데몬이 없으면 `reload: daemon not reachable (…)`와 1, `inject --text`가 비었거나 공백뿐이면 2입니다. `drain --timeout`은 숫자여야 합니다(빈 값 거부).
 - **데몬 없을 때 `status`**: 토큰 파일을 읽지 않고 DB로 답하며, config.json이 없는 홈에서는 omp 버전이 `unknown`입니다. `jabbu.db`가 0바이트·손상·테이블 누락이면 `ledger_unreadable` 보고를 냅니다(`--json`도 같음, [건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)).
 - **붙잡아 둔 전달(`failed_ambiguous`)**: 보냈는지 알 수 없는 Discord 답은 붙잡기 전에 채널 이력에서 시도 시각 뒤에 올라온 이 봇의 같은 본문·embed·답글 대상 메시지를 찾습니다. 정확히 하나면 확정하고, 0건이고 범위를 끝까지 읽었으면 원장에 표지를 먼저 쓴 뒤 한 번만 다시 보냅니다. 중복·같은 본문의 앞 파트·읽기 실패·빈 페이지·범위 부족·순서 이상·봇 계정 불일치처럼 확정할 수 없는 답과 다른 플랫폼의 불확실한 답은 자동 재전송하지 않고 붙잡습니다. 오너가 `deliveries list`로 보고 `ack`(도착함)·`resend`(안 옴)로 한 건씩 정리합니다. 스레드 안내·24시간 뒤 `deliveries_ambiguous_stuck` 게이트·재시작 때 큐 제외는 [건강 게이트와 자가 보고](monitors.md#건강-게이트와-자가-보고)를 봅니다.
@@ -259,7 +257,7 @@ git checkout --detach <이전 릴리스 커밋> && bun src/main.ts apply --allow
 `config.json`을 저장하거나(파일 감시) `bun src/main.ts reload`·`kill -HUP <데몬 pid>`를 보내면 데몬이 다시 읽어 결과를 `config_reloaded changed=… restart_required=… cli=…` 한 줄로 CLI 출력과 로그에 남깁니다.
 
 - **바로 반영(`changed`)**: 다음 메시지·승인 카드·답·스윕부터 새 값을 씁니다.
-  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `quotaGate`, `morningBrief`, `council`, `presets`, 그리고
+  - 키: `idStart`, `dispatchPool`, `dispatchHosts`, `recordsRepo`, `agyAccounts`, `taskAutoLand`, `lanes`, `restartNotice`, `releaseNotice`, `recallEnabled`, `peerHopLimit`, `peerSilenceAlert`, `hostTools`, `wikiNotes`, `costCap`, `turnTimeouts`, `coldResumeRotateTokens`, `morningBrief`, `council`, `presets`, 그리고
     Discord 접속 정책 `channels.discord.guildIds`·`channels.discord.mentionFreeChannels`·`channels.discord.requireMention`·`channels.discord.idleThreadArchive`(보관은 다음 점검부터).
   - `dispatchHosts`는 이미 떠 있는 omp 자식의 도구에는 안 들어가고 다음에 뜨는 자식부터 적용됩니다.
   - `presets`에서 대화가 쓰는 프리셋(채널에서 물려받은 것 포함)의 `ompProfile`·`ompConfigOverlay` 경로가 바뀌거나 프리셋이 없어지면 그 대화의 omp 자식을 새로 띄웁니다. 도는 턴은 끊지 않고 끝난 뒤에 바꿉니다. 다른 대화의 자식은 그대로이고, 같은 경로의 overlay 내용만 고친 것은 알아채지 못합니다.

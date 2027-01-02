@@ -5,8 +5,7 @@ import { type FileWatch, type FileWatchOptions, watchFiles } from "../core/file-
 import type { Logger } from "../log";
 import type { Daemon } from "./daemon";
 
-/** A throw inside `reloadConfig` (a closed or busy store when the trigger lands mid-shutdown, a quota poll hitting
- * the same store) must not become a fatal exit — the IPC `reload` op already answers `{ ok: false }` for the same
+/** A throw inside `reloadConfig` (a closed or busy store when the trigger lands mid-shutdown) must not become a fatal exit — the IPC `reload` op already answers `{ ok: false }` for the same
  * failure, and `reloadConfig` itself only guards the config load. */
 export function reloadGuarded(daemon: Daemon, log: Logger, trigger: "sighup" | "watch"): void {
 	try {

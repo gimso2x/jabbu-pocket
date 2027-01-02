@@ -302,7 +302,7 @@ export class OriginMailbox {
 				this.#cancelWatermark = exemptRetried(deps, id, retryId, this.#getCancelWatermark());
 			},
 			noteModelApplied: (model) => (this.#appliedModel = model),
-			quotaHoldReason: () => this.#holdReason(),
+			holdReason: () => this.#modelHold.reason(),
 		};
 		const idleStopMs = deps.idleStopMs ?? IDLE_STOP_MS;
 		// A monitor child is released after MONITOR_IDLE_STOP_MS (or the shorter configured value); 0 still disables.
@@ -1040,7 +1040,7 @@ export class OriginMailbox {
 			if (this.#frozenHold(row)) continue;
 			if (row.peerUserId !== null || isAutoFollowupRow(row)) {
 				// Peer bot requests and injected `[자동 후속` reports never steer a running turn; they wait for idle like followup.
-				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
+				if (blocked || this.#turn || this.#modelHold.reason() !== undefined) continue;
 				if (this.#blocks(await this.#dispatch(row))) break;
 				continue;
 			}
@@ -1050,7 +1050,7 @@ export class OriginMailbox {
 			}
 			const command = parseCommand(row.textRef);
 			if (command?.kind === "followup" && command.arg !== "") {
-				if (blocked || this.#turn || this.#holdReason() !== undefined) continue;
+				if (blocked || this.#turn || this.#modelHold.reason() !== undefined) continue;
 				if (this.#blocks(await this.#dispatch(row, command.arg))) break;
 				continue;
 			}
@@ -1068,7 +1068,7 @@ export class OriginMailbox {
 			if (blocked) continue;
 			// Dialog answer path before steering: every pending drain hits here; drain return above bounds card timeout.
 			if (await answerOwnerDialog(this.#host, row)) continue;
-			if (this.#holdReason() !== undefined) continue;
+			if (this.#modelHold.reason() !== undefined) continue;
 			// A turn at its steer cap leaves the row pending for the next turn without blocking commands or dialog answers.
 			const turn = this.#turn;
 			if (turn && turn.progress.steers >= MAX_STEERS) {
@@ -1090,17 +1090,9 @@ export class OriginMailbox {
 		}
 	}
 
-	/** Why new turns wait: the quota hold, else the model hold. A `pending` row stops the drain unless a hold was just set. */
-	#holdReason(): string | undefined {
-		const quota = this.#deps.quotaHoldReason?.();
-		// That hold is about the pinned model. A queued `!model` may lift it: the next turn's child takes it, then it is judged.
-		const { store, originKey } = this.#deps;
-		if (quota !== undefined && (this.#turn || readQueuedModel(store, originKey) === undefined)) return quota;
-		return this.#modelHold.reason();
-	}
-
+	/** A `pending` row stops the drain unless a model hold was just set. */
 	#blocks(outcome: DispatchOutcome): boolean {
-		return outcome === "refused" || (outcome === "pending" && this.#holdReason() === undefined);
+		return outcome === "refused" || (outcome === "pending" && this.#modelHold.reason() === undefined);
 	}
 
 	/** Whether the bot is frozen and `row` is autonomous work that must not start a turn now. */
@@ -1114,7 +1106,7 @@ export class OriginMailbox {
 	async #dispatch(row: InboundRow, text: string = row.textRef): Promise<DispatchOutcome> {
 		const { store, log, originKey } = this.#deps;
 		if (this.#discardIfRevokedPeer(row)) return "taken";
-		if (this.#deps.isHeld?.() || this.#holdReason() !== undefined) return "pending";
+		if (this.#deps.isHeld?.() || this.#modelHold.reason() !== undefined) return "pending";
 		if (this.#frozenHold(row)) return "pending"; // frozen: an autonomous row stays pending for the unfreeze
 		const turn = this.#turn;
 		if (turn && this.#driver) {
@@ -1226,12 +1218,11 @@ export class OriginMailbox {
 			);
 		if (typeof sent === "boolean") return sent ? "sent" : "pending";
 		if (sent === "timeout_sending" || sent === "parked") {
-			const model = this.#turnModel();
 			const origin = store.getOrigin(originKey);
 			const sessionFile = origin === undefined ? undefined : sessionToResume(origin);
 			// The child may hold the prompt: stopped, so no run goes on untracked; close if proven tool-free.
 			await this.#stopDriver().catch(() => undefined);
-			if (sent === "timeout_sending") settleTimedOutSend(this.#deps, row, failure, sessionFile, model);
+			if (sent === "timeout_sending") settleTimedOutSend(this.#deps, row, failure, sessionFile);
 			return "sent";
 		}
 		const { code, rawReason, notice } = dispatchFailureOutcome(failure, turnPeerOf(row), this.#threadSource());
@@ -1245,10 +1236,7 @@ export class OriginMailbox {
 		const opRef = `failed:${row.platformMessageId}`;
 		store.markDispatched(row.platformMessageId, { opRef, entryCursor: null });
 		store.recordTurnFailure({ originKey, opRef, threadRef: row.threadRef, notice: handled?.notice ?? notice }, code);
-		if (handled === undefined) {
-			this.#noteQuotaErrorIfLimit(row.threadRef, rawReason);
-			await this.#noteTurnFailure(row.threadRef, rawReason);
-		}
+		if (handled === undefined) await this.#noteTurnFailure(row.threadRef, rawReason);
 		return "sent";
 	}
 
@@ -1313,7 +1301,7 @@ export class OriginMailbox {
 		// The queued choice first: once it is the pin, the restore and the sync below have nothing older to go back to.
 		if (readQueuedModel(store, originKey) !== undefined) {
 			await this.#applyQueuedModel(driver);
-			if (this.#holdReason() !== undefined) return false;
+			if (this.#modelHold.reason() !== undefined) return false;
 		}
 		const restored = await this.#refusalFallback.restoreBeforeTurn(driver, this.#deps);
 		if (restored !== undefined && "restored" in restored) {
@@ -1741,18 +1729,8 @@ export class OriginMailbox {
 		if (this.#modelHold.observeChosen(this.#pinnedModel(), applied)) this.#redrain = true;
 	}
 
-	#noteQuotaErrorIfLimit(threadRef: string, rawReason: string, model = this.#turnModel()): void {
-		if (classifyFailure(rawReason).kind !== "provider_limit") return;
-		this.#deps.onQuotaError?.({
-			originKey: this.#deps.originKey,
-			threadRef,
-			...(model === undefined ? {} : { model }),
-			reason: rawReason,
-		});
-	}
-
 	#sweepToolFreeUncertain(): Promise<void> {
-		return sweepUncertainRows(this.#deps, this.#driver, this.#turnModel(), this.#noteQuotaErrorIfLimit.bind(this));
+		return sweepUncertainRows(this.#deps, this.#driver);
 	}
 
 	/** A settled child with no turn of ours: close rows its final proof left open, then wake a queue a cached busy held. */
@@ -1847,10 +1825,7 @@ export class OriginMailbox {
 					classifyFailure(rawReason).kind,
 				);
 				// A spend brake, not a breakage: the notice carries the reason, the failure run stays as it was.
-				if (!rawReason.startsWith(COST_CAP_STOP_PREFIX)) {
-					this.#noteQuotaErrorIfLimit(turn.threadRef, rawReason, turn.model);
-					await this.#noteTurnFailure(turn.threadRef, rawReason);
-				}
+				if (!rawReason.startsWith(COST_CAP_STOP_PREFIX)) await this.#noteTurnFailure(turn.threadRef, rawReason);
 			}
 			const open = this.#deps.dialogs?.open(originKey, turn.opRef) ?? 0;
 			this.#deps.onTurnSettled?.(turnSettledInfo(originKey, turn, final, answerEmpty, open));
@@ -1933,7 +1908,6 @@ export class OriginMailbox {
 					},
 					"omp_exited",
 				);
-				this.#noteQuotaErrorIfLimit(turn.threadRef, classifyReason, turn.model);
 				await this.#noteTurnFailure(turn.threadRef, codeReason);
 			}
 		} finally {

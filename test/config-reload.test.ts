@@ -269,7 +269,6 @@ describe("config-reload-qa-i-low", () => {
 					},
 					log,
 					store: undefined,
-					quota: undefined,
 					broker: undefined,
 					adapters: new Map([["discord", adapter]]),
 					status: new ConfigStatusTracker(),

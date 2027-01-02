@@ -47,6 +47,7 @@ import type * as WikiNotesModule from "../wiki/notes";
 import type { WikiNotes } from "../wiki/notes";
 import { type AdapterLoss, lossOfAdapter, stampDiscordState, toDetachedAdapters } from "./adapter-loss";
 import { ConfigStatusTracker, type ReloadTrigger, runConfigReload } from "./config-status";
+import { AgyLoginWatch } from "./daemon-agy-login";
 import { BootBackupStep } from "./daemon-boot-backup";
 import { DIALOG_AMBIGUOUS_NOTICE, STOP_DRAIN_MS, WIKI_FLUSH_MS } from "./daemon-constants";
 import { adapterOfThread, type DaemonContext, dispatchPending, postThreadNotices } from "./daemon-context";
@@ -65,7 +66,6 @@ import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall, postOwnerText } from "./daemon-owner-post";
 import { PresetReload } from "./daemon-preset-reload";
-import { DaemonQuotaGate } from "./daemon-quota";
 import { DaemonReleaseNotice, handleReleaseUpdateClick } from "./daemon-release-notice";
 import { watchRepeatedFailures } from "./daemon-repeated-failures";
 import type * as DaemonReviewModule from "./daemon-review";
@@ -168,7 +168,7 @@ export class Daemon {
 	readonly #gateCache = gateSummaryCacheFor(() => this.#ctx); // field initializers run before the ctor stores #ctx; read lazily
 	readonly #featureHealth = new FeatureHealth({ ctx: () => this.#ctx, detached: () => this.#detachedAdapters });
 	readonly #pending: PendingDispatchSweep;
-	readonly #quota: DaemonQuotaGate;
+	readonly #agyLogin: AgyLoginWatch;
 	#morningBriefValue: DaemonMorningBriefModule.DaemonMorningBrief | undefined;
 	/** 아침 요약 모듈은 첫 스윕/종료 때 불러온다. */
 	get #morningBrief(): DaemonMorningBriefModule.DaemonMorningBrief {
@@ -238,15 +238,11 @@ export class Daemon {
 				return daemon.#hostMcp;
 			},
 			requestIdleSweep: () => daemon.#startIdleSweep(),
-			quotaRefusal: (model, originKey) => daemon.#quota.refusalFor(model, originKey),
-			isQuotaHeld: (originKey) => daemon.#quota.holdReasonForOrigin(originKey) !== undefined,
-			onQuotaHeldMessage: (originKey, threadRef) => daemon.#quota.noteHeldMessage(originKey, threadRef),
-			onQuotaError: (info) => daemon.#quota.noteQuotaError(info),
 		};
 		this.#inbound = new DaemonInbound(this.#ctx);
 		this.#gates = new GateSweep(this.#ctx);
 		this.#pending = new PendingDispatchSweep(this.#ctx);
-		this.#quota = new DaemonQuotaGate(this.#ctx);
+		this.#agyLogin = new AgyLoginWatch(this.#ctx);
 		this.#releaseNotice = new DaemonReleaseNotice(this.#ctx, options.releaseCheck);
 		this.#media = new DaemonMediaSweep(this.#ctx);
 		this.#threadArchive = new DaemonThreadArchiveSweep(this.#ctx);
@@ -507,8 +503,6 @@ export class Daemon {
 				adapterOfThread(this.#ctx, threadRef)?.turnStarted?.(threadRef, originKey, rowId),
 			onEscalate: (info) => escalateTurnFailures(this.#ctx, info),
 			onProviderLimit: (info) => notifyProviderLimit(this.#ctx, info),
-			onQuotaError: (info) => this.#quota.noteQuotaError(info),
-			quotaHoldReason: (originKey) => this.#quota.holdReasonForOrigin(originKey),
 			turnTimeouts: () => this.#options.config.turnTimeouts,
 			onCacheMiss: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatCacheMissNotice(info)),
 			onColdCache: (info) => postThreadNotices(this.#ctx, [info.threadRef], formatColdCacheNotice(info)),
@@ -574,7 +568,6 @@ export class Daemon {
 				wikiNotes,
 				lander: this.#runtime.lander,
 				reviewer: this.#runtime.reviewer,
-				quotaRefusal: (model, originKey) => this.#quota.refusalFor(model, originKey),
 			});
 		const monitors = new MonitorScheduler({
 			store,
@@ -751,7 +744,7 @@ export class Daemon {
 			await run("preset_reload", () => this.#presetReload.recheck());
 			await run("wiki_notes", () => this.#maybeFlushWikiNotes());
 			await run("pending_sweep", () => this.#pending.sweep());
-			await run("quota_poll", () => this.#quota.maybePoll());
+			await run("agy_login_poll", () => this.#agyLogin.maybePoll());
 			await run("morning_brief_tick", () => this.#morningBrief.maybeTick());
 			await run("release_notice", () => this.#releaseNotice.maybeTick());
 			await run("feature_health", () => this.#featureHealth.sweep());
@@ -934,7 +927,6 @@ export class Daemon {
 				},
 				log: this.#log,
 				store: this.#store,
-				quota: this.#quota,
 				broker: this.#broker,
 				adapters: this.#adapters,
 				status: this.#configStatus,
@@ -1044,9 +1036,6 @@ export class Daemon {
 		return recordReportNotice(this.#ctx, request);
 	}
 
-	quotaIdle(): Promise<void> {
-		return this.#quota.idle();
-	}
 	/** SIGTERM path: stop intake, drain bounded turns, wait for background sweeps/panel, stop children, and close store. */
 	async stop(): Promise<void> {
 		if (this.#stopPromise === undefined) {
@@ -1119,7 +1108,7 @@ export class Daemon {
 			await step("drainRunningTurns", () => this.#drainRunningTurns());
 			await step("morningBrief.idle", () => this.#morningBrief.idle());
 			await step("releaseNotice.idle", () => this.#releaseNotice.idle());
-			await step("quota.idle", () => this.#quota.idle());
+			await step("agyLogin.idle", () => this.#agyLogin.idle());
 		} finally {
 			await standbyClosed;
 			await ompNoticesClosed;

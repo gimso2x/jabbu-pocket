@@ -7,7 +7,6 @@ import { createLogger } from "../src/log";
 import { type MonitorLedger, openMonitorLedger, specOfRow } from "../src/monitors/ledger";
 import type { MonitorSpec } from "../src/monitors/spec";
 import { clearFreeze, writeFreeze } from "../src/ops/freeze";
-import { QUOTA_RECOVERY_CURSOR } from "../src/ops/quota-recovery";
 import { redact } from "../src/redact";
 import { CHANNEL, discordBinding, GUILD, makeHome, type TestHome, WaitingDiscordTransport } from "./helpers/bot-home";
 import { testDaemon } from "./helpers/disk";
@@ -15,7 +14,7 @@ import { FakeOmpDriver, FakeSessionStore } from "./helpers/fake-driver";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
 
 const HOUR = 60 * 60_000;
-/** The daemon's clock starts here: the monitors fire on January 1, and `liftQuota` jumps two days ahead. */
+/** The daemon's clock starts here: the monitors fire on January 1,. */
 const START = Date.UTC(2026, 5, 15);
 
 /** Turns the event loop until `done` holds; fails after a bounded wait. */
@@ -101,26 +100,22 @@ describe("turning a monitor off drops its unsent prompt", () => {
 	const sent = (name: string) => prompts.filter((text) => text.includes(`DO-${name}`)).length;
 	const pendingFor = (id: string) => daemon.store.listInbound({ originKey: monitorOrigin(id), state: "pending" });
 
-	const holdQuota = (...ids: string[]) =>
-		daemon.store.setCursor(
-			QUOTA_RECOVERY_CURSOR,
-			JSON.stringify([
-				{
-					provider: "*",
-					reason: "usage limit reached",
-					hitAt: now(),
-					resetAt: now() + HOUR,
-					origins: ids.map(monitorOrigin),
-				},
-			]),
-		);
-	const liftQuota = async () => {
-		offset += 48 * HOUR;
+	/** Drains as the next fire is marked dispatched, so its prompt is recorded but held unsent until `release`. */
+	const holdAtDispatch = () => {
+		const off = ledger().subscribe((event) => {
+			if (event.stage !== "dispatched") return;
+			off();
+			daemon.setDraining(true);
+		});
+	};
+	const release = async () => {
+		daemon.setDraining(false);
 		await daemon.sweep();
 	};
 	/** Fires `ids` by hand and waits for their prompts to sit unsent in the ledger. */
 	const fireHeld = async (...ids: string[]) => {
 		for (const id of ids) ledger().admitManual(id);
+		holdAtDispatch();
 		await daemon.sweep();
 		await until(() => ids.every((id) => pendingFor(id).length === 1), "held prompts");
 	};
@@ -137,10 +132,9 @@ describe("turning a monitor off drops its unsent prompt", () => {
 		expect(stageOf(id)).toEqual(["skipped", "disabled"]);
 	};
 
-	test("held by the quota limit: no prompt after turning off; other rows wait and still go", async () => {
+	test("held unsent: no prompt after turning off; other rows wait and still go", async () => {
 		const noisy = add("noisy");
 		const keeper = add("keeper");
-		holdQuota(noisy.id, keeper.id);
 		await fireHeld(noisy.id, keeper.id);
 		const owner = "discord/ch/300000000000000009";
 		daemon.store.ensureOrigin(owner, join(home.dir, "sessions", "owner"));
@@ -152,7 +146,7 @@ describe("turning a monitor off drops its unsent prompt", () => {
 		expectDropped(noisy.id, rowId);
 		expect(daemon.store.getInbound("owner-1")?.state).toBe("pending");
 		expect(pendingFor(keeper.id)).toHaveLength(1);
-		await liftQuota();
+		await release();
 		await until(() => sent("keeper") === 1, "the other monitor's prompt");
 		expect(sent("noisy")).toBe(0);
 	});
@@ -160,11 +154,9 @@ describe("turning a monitor off drops its unsent prompt", () => {
 	test("held by freeze: no prompt after turning off and unfreezing", async () => {
 		const noisy = add("noisy");
 		const keeper = add("keeper");
-		holdQuota(noisy.id, keeper.id);
 		await fireHeld(noisy.id, keeper.id);
 		const rowId = rowOf(noisy.id)?.platformMessageId ?? "";
-		writeFreeze(home.dir, { by: "test", now: now() });
-		offset += 48 * HOUR; // the quota hold ends; only the freeze holds the rows now
+		writeFreeze(home.dir, { by: "test", now: now() }); // the restart ends the drain: only the freeze holds the rows now
 		await daemon.stop();
 		await startDaemon();
 		expect(pendingFor(noisy.id)).toHaveLength(1);
@@ -182,7 +174,6 @@ describe("turning a monitor off drops its unsent prompt", () => {
 	test("held by a restart drain: no prompt after turning off and restarting", async () => {
 		const noisy = add("noisy");
 		const keeper = add("keeper");
-		onDispatched(keeper.id, () => daemon.setDraining(true));
 		await fireHeld(noisy.id, keeper.id);
 		const rowId = rowOf(noisy.id)?.platformMessageId ?? "";
 
@@ -197,7 +188,6 @@ describe("turning a monitor off drops its unsent prompt", () => {
 
 	test("turned off from another connection (the command line)", async () => {
 		const noisy = add("noisy");
-		holdQuota(noisy.id);
 		await fireHeld(noisy.id);
 		const rowId = rowOf(noisy.id)?.platformMessageId ?? "";
 
@@ -206,7 +196,7 @@ describe("turning a monitor off drops its unsent prompt", () => {
 		cli.close();
 
 		expectDropped(noisy.id, rowId);
-		await liftQuota();
+		await release();
 		expect(sent("noisy")).toBe(0);
 	});
 
@@ -232,14 +222,13 @@ describe("turning a monitor off drops its unsent prompt", () => {
 	test("a removed monitor's unsent prompt never runs", async () => {
 		const noisy = add("noisy");
 		const keeper = add("keeper");
-		holdQuota(noisy.id, keeper.id);
 		await fireHeld(noisy.id, keeper.id);
 		const rowId = rowOf(noisy.id)?.platformMessageId ?? "";
 
 		ledger().removeMonitor(noisy.id);
 
 		expect(daemon.store.getInbound(rowId)?.state).toBe("discarded");
-		await liftQuota();
+		await release();
 		await until(() => sent("keeper") === 1, "the other monitor's prompt");
 		expect(sent("noisy")).toBe(0);
 	});
@@ -258,13 +247,12 @@ describe("turning a monitor off drops its unsent prompt", () => {
 
 	test("turning the monitor on again does not revive the dropped event", async () => {
 		const noisy = add("noisy");
-		holdQuota(noisy.id);
 		await fireHeld(noisy.id);
 		const rowId = rowOf(noisy.id)?.platformMessageId ?? "";
 
 		setEnabled(noisy.id, false);
 		setEnabled(noisy.id, true);
-		await liftQuota();
+		await release();
 
 		expectDropped(noisy.id, rowId);
 		expect(sent("noisy")).toBe(0);
@@ -287,12 +275,12 @@ describe("turning a monitor off drops its unsent prompt", () => {
 
 	test("a one-shot switched off by its own fire still runs once the hold lifts", async () => {
 		const once = add("once", { trigger: { kind: "at", at: new Date(now()).toISOString() } });
-		holdQuota(once.id);
+		holdAtDispatch();
 		await daemon.sweep();
 		await until(() => pendingFor(once.id).length === 1, "held prompt");
 		expect(ledger().getMonitor(once.id)?.enabled).toBe(false);
 
-		await liftQuota();
+		await release();
 
 		await until(() => sent("once") === 1, "the one-shot's prompt");
 	});

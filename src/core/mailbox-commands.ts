@@ -99,7 +99,7 @@ export async function modelCommand(host: MailboxHost, arg: string, threadRef: st
 	host.deps.store.setOriginSettings(host.deps.originKey, { model: applied });
 	clearPresetFailure(host.deps.store, host.deps.originKey, "model");
 	host.deps.log.info("model_set", { origin: host.deps.originKey, model: applied });
-	if (waitingRows(host).length > 0 && host.quotaHoldReason() === undefined) host.requestRedrain();
+	if (waitingRows(host).length > 0 && host.holdReason() === undefined) host.requestRedrain();
 	return `🔀 모델을 ${applied}(으)로 바꿨습니다. 이 대화방의 다음 작업부터 적용됩니다.`;
 }
 
@@ -178,8 +178,8 @@ export async function queueText(host: MailboxHost): Promise<string> {
 	else lines.push(host.driver() ? "▶ 진행 중인 작업 없음" : "▶ 진행 중인 작업 없음 · omp 프로세스 쉬는 중(세션 유지)");
 	const pendingModel = readQueuedModel(host.deps.store, host.deps.originKey)?.model;
 	if (pendingModel !== undefined) lines.push(`🔀 다음 작업 전 모델 변경 대기: ${pendingModel}`);
-	const quotaHold = host.quotaHoldReason();
-	if (quotaHold !== undefined) lines.push(`⏸ ${quotaHold}`);
+	const hold = host.holdReason();
+	if (hold !== undefined) lines.push(`⏸ ${hold}`);
 	const waiting = waitingRows(host);
 	waiting.forEach(({ row, command, label }, i) => {
 		lines.push(`${i + 1}. [${label}] ${preview(command ? command.arg : row.textRef)}`);

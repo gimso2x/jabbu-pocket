@@ -8,8 +8,7 @@ import { classifyFailure, type FailureKind, formatResetHint } from "./failure-ki
  * trailing `.` differ by call site. Where the two tails disagreed, the table keeps the owner
  * wording: it is the more accurate one (auth: resending alone cannot help until the owner
  * fixes login/keys; tool history: it states the turn cannot continue). `provider_limit` is
- * the quota (non-`rate_limited`) form, fixed to the tool-free wording: the queue is
- * auto-held on a provider-limit failure, so the owner must wait for recovery first.
+ * the used-up (non-`rate_limited`) form: resending fails the same way until the limit recovers.
  * `{reset}` is filled with the reset hint (`"15m 뒤 "`, `"12:15 이후 "`) or empty.
  */
 const FAILURE_TAILS: Record<FailureKind, string> = {

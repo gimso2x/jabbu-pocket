@@ -44,7 +44,6 @@ import { buildLanePrompt } from "./trigger";
 import { findReusableOpenLane, normalizeLaneTitle } from "./trigger-format";
 import { defaultGit } from "./verify";
 import { resolveWorkerTier } from "./worker-tier";
-import { skipExhaustedWorkerTier } from "./worker-tier-quota";
 import { laneBranchOf, laneIdsOnBranches, nextLaneId, resolveLaneRepo } from "./worktree";
 
 function uniqueName(core: LaneCore, base: string): string {
@@ -78,18 +77,12 @@ export async function startLane(
 	const givenReason = tierReason === undefined ? "" : redact(oneLine(tierReason));
 	// Topic keywords put a floor under the class (raise only); `startNote` tells the starter.
 	const floored = applyRiskFloor(risk, [title, fullBrief]);
-	// The tier follows the final risk (floor applied; an unrated lane counts as DEFAULT_LANE_RISK); a held provider
-	// moves a default tier to another configured one.
+	// The tier follows the final risk (floor applied; an unrated lane counts as DEFAULT_LANE_RISK).
 	const requested = {
 		tier: requestedTier,
 		tierReason: givenReason !== "" ? givenReason : requestedTier === undefined ? `위험 ${floored.risk} 기본` : "요청",
 	};
-	const worker = skipExhaustedWorkerTier(resolveWorkerTier(floored.risk, requested, models), {
-		risk: floored.risk,
-		explicit: requestedTier !== undefined,
-		models,
-		refusal: core.deps.quotaRefusal,
-	});
+	const worker = resolveWorkerTier(floored.risk, requested, models);
 	const model = splitModelThinking(worker.model);
 	const cwd = startDir(input.cwd);
 	// Both checks run before the first await: a concurrent start of the same key sees the registration.
@@ -120,8 +113,7 @@ export async function startLane(
 			(await core.deps.hostSessions?.releaseStandby?.()) === true
 		)
 			capacity = startCapacity(core.deps.hostLoad, [disk], core.deps.hostSessions);
-		const quotaHold = core.deps.quotaRefusal?.(model?.model);
-		const refusals = [...capacity.refusals, ...(quotaHold === undefined ? [] : [quotaHold])];
+		const { refusals } = capacity;
 		// `force` is the model's claim the owner ordered it: each refusal asks the owner on a card (no approver → refused).
 		if (refusals.length > 0 && !(await confirmLaneForce(core.deps, input, refusals))) {
 			log.warn("lane_start_refused_capacity", { channel: input.channel, repo, refusals: [...refusals] });

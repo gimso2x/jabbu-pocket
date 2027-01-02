@@ -1,7 +1,7 @@
 import { classifyFailure } from "../core/failure-kind";
 import { isBillingExhausted } from "../core/failure-patterns";
-import { parseResetAtMs } from "../ops/quota-recovery";
 import { COST_CAP_STOP_PREFIX } from "../turn/turn-cap";
+import { parseResetAtMs } from "./reset-at";
 
 /** Upper cap on reset-hint or caller-requested monitor backoff delay (6 hours). */
 export const MONITOR_RESET_BACKOFF_CAP_MS = 6 * 60 * 60_000;

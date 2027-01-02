@@ -1,4 +1,5 @@
 import {
+	AGY_USAGE,
 	BACKUP_USAGE,
 	DAEMON_USAGE,
 	DASHBOARD_USAGE,
@@ -13,7 +14,6 @@ import {
 	MONITORS_USAGE,
 	NOTIFY_USAGE,
 	OMP_USAGE,
-	QUOTA_USAGE,
 	RELOAD_USAGE,
 	RESTORE_USAGE,
 	STATUS_USAGE,
@@ -47,7 +47,7 @@ const COMMAND_USAGE: Readonly<Record<string, string>> = {
 	drain: DRAIN_USAGE,
 	deliveries: DELIVERIES_USAGE,
 	omp: OMP_USAGE,
-	quota: QUOTA_USAGE,
+	agy: AGY_USAGE,
 	restore: RESTORE_USAGE,
 	reload: RELOAD_USAGE,
 	monitors: MONITORS_USAGE,

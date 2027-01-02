@@ -38,8 +38,8 @@ import {
 } from "../src/daemon/notices";
 import { formatLaneOwnerAlert, ownerFailureSummary } from "../src/lanes/owner-alerts";
 import { createLogger } from "../src/log";
+import { parseResetAtMs } from "../src/monitors/reset-at";
 import type { Gate } from "../src/ops/gates";
-import { parseResetAtMs } from "../src/ops/quota-recovery";
 import { redact } from "../src/redact";
 import { makeHome, OWNER_DM } from "./helpers/bot-home";
 import { cpuNow } from "./helpers/cpu-time";

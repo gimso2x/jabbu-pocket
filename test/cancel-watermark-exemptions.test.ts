@@ -31,7 +31,7 @@ class Rig {
 	readonly #sessions = new FakeSessionStore();
 	readonly #drivers: FakeOmpDriver[] = [];
 	#mailbox = this.#open();
-	/** New turns wait (a provider quota hold): pending rows stay pending. */
+	/** New turns wait (a paused lane): pending rows stay pending. */
 	held = false;
 	frozen = false;
 	steerFails = false;
@@ -50,7 +50,7 @@ class Rig {
 			statusProvider: () => "ok",
 			sentAt: discordSentAt,
 			isFrozen: () => this.frozen,
-			quotaHoldReason: () => (this.held ? "한도 대기" : undefined),
+			isHeld: () => this.held,
 			sessionDirFor: (key, epoch) => sessionDirFor(join(this.#dir, "sessions"), key, epoch),
 			driverFactory: (_origin, sessionDir) => {
 				const driver = new FakeOmpDriver({ holdTurns: true, sessionDir, store: this.#sessions });

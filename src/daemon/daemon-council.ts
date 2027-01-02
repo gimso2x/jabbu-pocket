@@ -1,4 +1,4 @@
-// `!council`을 데몬에 잇는다: 읽기 전용 격리 `omp -p` 호출(모델마다 새 빈 cwd), 전달 장부 게시, 동결·쿼터·비용 관문.
+// `!council`을 데몬에 잇는다: 읽기 전용 격리 `omp -p` 호출(모델마다 새 빈 cwd), 전달 장부 게시, 동결·비용 관문.
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cutCodePointSafe } from "../channel/text";
@@ -278,9 +278,6 @@ export function createCouncilService(
 			const state = ctx.frozen();
 			return state === undefined ? undefined : frozenMessage(state);
 		},
-		quotaRefusal: (model, originKey) => ctx.quotaRefusal?.(model, originKey),
-		noteQuotaError: (info) => ctx.onQuotaError?.(info),
-
 		// 아직 장부에 안 오른 오늘 대기분도 더한다: 재시도 전에 들어온 판정이 하루 합계를 과소평가하지 않게 한다.
 		costRefusal: () => {
 			const day = ledgerDay(ctx.clock.now(), ctx.options.config.timezone);

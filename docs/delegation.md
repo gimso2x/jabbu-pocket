@@ -104,7 +104,7 @@ config `hostTools.extraDenyCommands`(fnmatch 명령 글롭)를 적어 두면 `ja
 - `scope`: 바꿀 수 있는 저장소 상대 glob. 클레임 때 바뀐 파일을 대조해 밖의 파일이 있으면 자동 머지를 막고(`범위 밖 파일 N개`) 카드에 `⚠️ 범위 밖 파일 N개: …`를 보입니다. 없으면 검사 안 함. 범위와 무관하게 바뀐 파일이 보호 구역([설계 코어 §4](architecture.md#4-보호-구역))에 닿으면 클레임 때 레인 위험등급을 그 경로 하한(L3·L4)까지 올리고 카드에 `⚠️ 보호 구역 변경으로 위험 L3: <파일>`을 보입니다.
 - `model`: `high`|`middle`|`low`(`lanes.models`). 생략 시 위험등급(`L0`~`L1` low, `L2` middle, `L3` 이상·등급 없음 high; `L3` 이상은 `model`을 줘도 항상 high). `tierReason`(카드에 보임), `tierConfidence`(0~1).
 - `workflow`: `{name, reason}`(둘 다 필수). 레인이 도는 워크플로 하나(`jevify`·`super`·`superstack`·`super-graph`·`super-plan`·`super-loop`·`super-run`·`super-research`)로, 그 키워드가 레인 첫 프롬프트를 엽니다. 생략하면 키워드를 안 붙이고 본문 글자로는 고르지 않습니다.
-- `force`: `시작 거부: 호스트 여유`나 `프로바이더 쿼터 보류`를 오너가 강행하라고 명시했을 때만 `true`(오너 승인 카드를 거침).
+- `force`: `시작 거부: 호스트 여유`를 오너가 강행하라고 명시했을 때만 `true`(오너 승인 카드를 거침).
 - `after`, `externalPr`: 아래 소절.
 
 #### 선행 예약(`after`)

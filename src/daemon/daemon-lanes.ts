@@ -19,7 +19,6 @@ export interface LaneWiring {
 	/** The one lander of lanes (already built by boot: a lander of its own would race it). */
 	lander: LaneManagerDeps["land"];
 	reviewer: LaneManagerDeps["reviewer"];
-	quotaRefusal: (model: string | undefined, originKey?: string) => string | undefined;
 }
 
 /**
@@ -86,7 +85,6 @@ export function createLaneManager(ctx: DaemonContext, wiring: LaneWiring): LaneM
 			onPressure: () => ctx.requestIdleSweep(),
 			releaseStandby: async () => (await ctx.options.standby?.release()) === true,
 		},
-		quotaRefusal: wiring.quotaRefusal,
 		extraDenyCommands: () => ctx.options.config.hostTools?.extraDenyCommands,
 		...(ctx.options.hostLoad === undefined ? {} : { hostLoad: ctx.options.hostLoad }),
 		...(ctx.options.statfs === undefined ? {} : { statfs: ctx.options.statfs }),

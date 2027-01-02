@@ -685,7 +685,7 @@ describe("r27-i18n-f2", () => {
 	}
 
 	test("allowPositionals commands no longer print Node's positional hint with mangled quoting", async () => {
-		const cases = ["omp trial", "monitors list", "quota status", "quota lift", "lanes watch"];
+		const cases = ["omp trial", "monitors list", "agy unblock", "lanes watch"];
 		const runs = cases.map((c) => {
 			const args = [...c.split(" "), "--help"];
 			return runMain(home.dir, args).then((run) => ({ args, command: args[0] ?? "", run }));
@@ -709,7 +709,7 @@ describe("r27-i18n-f2", () => {
 	});
 
 	test("unknown group subcommands are one line instead of a usage dump", async () => {
-		const groups = ["quota", "monitors", "lanes", "deliveries", "units"];
+		const groups = ["agy", "monitors", "lanes", "deliveries", "units"];
 		const runs = groups.map((group) => {
 			const expected = `${group}: unknown subcommand --bogus (jabbu-pocket --help)\n`;
 			return runMain(home.dir, [group, "--bogus"]).then((run) => ({ args: [group, "--bogus"], expected, run }));
@@ -729,7 +729,7 @@ describe("r27-i18n-f2", () => {
 
 	test("a bare group with no subcommand still prints usage", async () => {
 		const cases: Array<[string, string, number]> = [
-			["quota", "usage: jabbu-pocket quota", 2],
+			["agy", "usage: jabbu-pocket agy", 2],
 			["monitors", "usage: jabbu-pocket monitors", 2],
 			["lanes", "usage: jabbu-pocket lanes", 0],
 			["deliveries", "usage: jabbu-pocket deliveries", 2],

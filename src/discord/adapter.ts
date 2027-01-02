@@ -42,15 +42,7 @@ import {
 	STATUS_MIN_INTERVAL_MS,
 	withoutRedeliveredMark,
 } from "../channel/text";
-import type {
-	AdapterClock,
-	CoreSink,
-	DeliveryItem,
-	DeliverySource,
-	FateOf,
-	IngestOutcome,
-	StatusStart,
-} from "../channel/types";
+import type { AdapterClock, CoreSink, DeliveryItem, DeliverySource, FateOf, IngestOutcome } from "../channel/types";
 import type { TurnProgress } from "../core/mailbox";
 import {
 	EDIT_MARKER,
@@ -1183,17 +1175,16 @@ export class DiscordAdapter implements ChannelAdapter {
 	}
 
 	/** Registers the thread before any await, so a delivery finishing it meanwhile waits for `setup`. `typing`: an owner
-	 * message whose turn shows its status also gets the typing indicator (a peer's never does), both with its turn when
-	 * the status comes `"later"`. */
+	 * message whose turn shows its status also gets the typing indicator (a peer's never does). */
 	#beginStatus(
 		threadRef: string,
 		conversationId: string,
 		root: string,
 		spot: MessageSpot,
 		originKey: string,
-		options: { rowId: string; showStatus: StatusStart; typing?: boolean },
+		options: { rowId: string; showStatus: boolean; typing?: boolean },
 	): Promise<void> {
-		const now = options.showStatus === true;
+		const now = options.showStatus;
 		const typing = now && options.typing === true ? this.#startTyping(threadRef, conversationId, root) : undefined;
 		const status = now ? this.#threadStatus.set(threadRef, conversationId, root, "working") : undefined;
 		const setup = this.#status.begin(threadRef, originKey, {

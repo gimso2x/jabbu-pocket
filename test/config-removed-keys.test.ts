@@ -21,9 +21,10 @@ const REMOVED_KEYS = [
 	{ field: "dispatchPool.qaOffload", reason: "config_key_ignored" },
 	{ field: "dispatchPool.qaFallbackLocal", reason: "config_key_ignored" },
 	{ field: "wikiNotes.turns", reason: "config_key_ignored" },
+	{ field: "quotaGate", reason: "config_key_ignored" },
 ] as const;
 
-describe("removed config keys (routines, tern, away, lane forum, lane QA, turn notes)", () => {
+describe("removed config keys (routines, tern, away, lane forum, lane QA, turn notes, quota gate)", () => {
 	let home: TestHome;
 	let daemon: Daemon | undefined;
 
@@ -60,6 +61,7 @@ describe("removed config keys (routines, tern, away, lane forum, lane QA, turn n
 				taskAutoLand: { repos: ["/srv/not-checked-out"], qa: { overlay: "/srv/qa.omp.yml", model: "m" } },
 				dispatchPool: { defaultAuto: true, qaOffload: true, qaFallbackLocal: false },
 				wikiNotes: { client: "/srv/wiki-client", turns: false },
+				quotaGate: { mode: "warn" },
 			},
 			{ awayAfter: "90m", awayChannelIds: ["678901234567890123"], laneForumId: "901234567890123456" },
 		);
@@ -96,7 +98,11 @@ describe("removed config keys (routines, tern, away, lane forum, lane QA, turn n
 
 	test("the removed keys are ignored whatever value they hold", () => {
 		writeConfig(
-			{ dispatchPool: { qaOffload: "yes", qaFallbackLocal: 1 }, wikiNotes: { client: "/c", turns: "no" } },
+			{
+				dispatchPool: { qaOffload: "yes", qaFallbackLocal: 1 },
+				wikiNotes: { client: "/c", turns: "no" },
+				quotaGate: "hold",
+			},
 			{ laneForumId: 7 },
 		);
 		const cfg = loadConfig(home.dir, { checkTokens: false });
@@ -104,6 +110,7 @@ describe("removed config keys (routines, tern, away, lane forum, lane QA, turn n
 			"channels.discord.laneForumId",
 			"dispatchPool.qaFallbackLocal",
 			"dispatchPool.qaOffload",
+			"quotaGate",
 			"wikiNotes.turns",
 		]);
 	});

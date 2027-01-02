@@ -1405,7 +1405,6 @@ describe("daemon self-diagnosis (무인 신뢰성 루프: 자가 보고)", () =>
 	});
 
 	test("a sustained provider-limit outage DMs the owner once for the limit, not again as turn failures", async () => {
-		// Short-window 429: the quota gate skips its hold for `rate_limited`, so the failing turns keep running.
 		const limitMessage =
 			'429 {"error":{"type":"rate_limit_error","message":"Rate limit exceeded, retry in 60 seconds"}}';
 		await startDaemon({ gateSweepMs: 5_000, driver: { events: [retryStart(limitMessage)] } });

@@ -1,0 +1,1 @@
+- 쿼터 게이트 제거: `quotaGate` 설정은 무시되고 `quota` 명령은 없어졌습니다. 소진된 agy 계정은 `jabbu-pocket agy unblock [account]`로 풉니다.

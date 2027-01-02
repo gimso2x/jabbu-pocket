@@ -1,9 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentKind, type JabbuConfig, loadConfig } from "../src/config";
+import { type AgentKind, loadConfig } from "../src/config";
 import { isUnattendedOrigin, withUnattendedEnv } from "../src/daemon/bot-driver";
-import type { DaemonContext } from "../src/daemon/daemon-context";
 import {
 	isPeerDialogRefused,
 	PEER_APPROVAL_DENIED,
@@ -14,7 +13,6 @@ import {
 	turnAutonomyOf,
 	wrapHostTools,
 } from "../src/daemon/host-tool-run";
-import { effectiveProviderOfOrigin } from "../src/daemon/provider-resolve";
 import { botRpcEnv } from "../src/daemon/run";
 import { getRuntime, runtimeHasHostTools } from "../src/daemon/runtime";
 import { type SshOmpRow, sshOmpCheckHost, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
@@ -26,22 +24,6 @@ import { noticeAnswer } from "../src/safety/choice-common";
 import { openStore } from "../src/store/db";
 import type { InboundRow } from "../src/store/db-rows";
 import { makeHome } from "./helpers/bot-home";
-
-function stubConfig(overrides: Partial<JabbuConfig> = {}): JabbuConfig {
-	return {
-		homeDir: "/tmp/jabbu-rt-test",
-		configPath: "/tmp/jabbu-rt-test/config.json",
-		workspaceDir: "/tmp/jabbu-rt-test/workspace",
-		ompExecutable: "/usr/bin/omp",
-		channels: {},
-		timezone: "Asia/Seoul",
-		...overrides,
-	} as JabbuConfig;
-}
-
-function ctxOf(overrides: Partial<JabbuConfig>): DaemonContext {
-	return { options: { config: stubConfig(overrides) } } as DaemonContext;
-}
 
 test("routes undefined/omp/agy to their runtimes with expected capabilities", () => {
 	const def = getRuntime(undefined);
@@ -64,30 +46,6 @@ test("runtimeHasHostTools matches runtime capabilities and live HostMcpServer re
 	expect(runtimeHasHostTools("omp", true)).toBe(true);
 	expect(runtimeHasHostTools("agy", true)).toBe(true);
 	expect(runtimeHasHostTools("agy", false)).toBe(false);
-});
-
-test("preserves effectiveProviderOfOrigin behavior for omp and agy", () => {
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "agy" }), "discord/dm/1")).toBe("agy");
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "agy", model: "agy/gemini-3" }), "discord/dm/1")).toBe("agy");
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "agy", model: "anthropic/claude-x" }), "discord/dm/1")).toBe(
-		"anthropic",
-	);
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "omp", model: "openai/gpt-5" }), "discord/dm/1")).toBe("openai");
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "omp" }), "discord/dm/1")).toBeUndefined();
-});
-
-// 프로바이더 해석: agy 기본값과 모델 접두 해석.
-test("agy agent defaults to agy unless an explicit non-agy model is set", () => {
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "agy" }), "discord/dm/1")).toBe("agy");
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "agy", model: "agy/gemini-3" }), "discord/dm/1")).toBe("agy");
-	expect(effectiveProviderOfOrigin(ctxOf({ agent: "agy", model: "anthropic/claude-x" }), "discord/dm/1")).toBe(
-		"anthropic",
-	);
-});
-
-test("a non-agy agent resolves the plain provider and stays undefined without a model", () => {
-	expect(effectiveProviderOfOrigin(ctxOf({ model: "openai/gpt-5" }), "discord/dm/1")).toBe("openai");
-	expect(effectiveProviderOfOrigin(ctxOf({}), "discord/dm/1")).toBeUndefined();
 });
 
 const okRun = (stdout: string): RunProcessResult => ({ code: 0, stdout, timedOut: false });

@@ -1,34 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { JabbuConfig } from "../src/config";
-import { openBotStore } from "../src/core/origin";
-import type { DaemonContext } from "../src/daemon/daemon-context";
-import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
-import { realProcessRunner } from "../src/dispatch/omp";
-import { createLogger } from "../src/log";
 import type { ProcessRunner } from "../src/omp/process-runner-types";
-import {
-	mergeResetCredits,
-	ompUsageArgs,
-	parseResetCredits,
-	parseUsageResponse,
-	readOmpUsage,
-} from "../src/omp/usage-json";
-import {
-	disabledProvidersOf,
-	formatDisabledNotice,
-	newlyDisabled,
-	OAUTH_DISABLED_CURSOR,
-	parseDisabledTold,
-	withDisabledTold,
-} from "../src/ops/oauth-disabled";
+import { mergeResetCredits, parseResetCredits } from "../src/omp/usage-json";
 import { clampPct, collectAgyAccounts, parseAgy, resetAgyUsageCache } from "../src/ops/usage-limits-agy";
-import { redact } from "../src/redact";
-import type { Store } from "../src/store/db";
 import { allSessionFiles, conversationSessionFiles, summarizeSessionFiles, type UsageTotals } from "../src/turn/usage";
-import { makeHome, OWNER_DM, type TestHome } from "./helpers/bot-home";
 
 describe("usage", () => {
 	let dir: string;
@@ -120,179 +97,50 @@ describe("usage", () => {
 		});
 	});
 
-	/** A stand-in omp that answers `usage` with `body` (a shell script body). */
-	function fakeOmp(body: string): string {
-		const path = join(dir, "fake-omp");
-		writeFileSync(path, `#!/bin/sh\n${body}\n`);
-		chmodSync(path, 0o755);
-		return path;
-	}
-
-	const read = (body: string, timeoutMs?: number) =>
-		readOmpUsage({ executable: fakeOmp(body), env: {}, timeoutMs, run: realProcessRunner });
-
-	describe("parseUsageResponse", () => {
-		test("a limit carrying only usedFraction is accepted (the dashboard parser needs more)", () => {
-			const parsed = parseUsageResponse({
-				reports: [{ provider: "zai", limits: [{ label: "L", amount: { unit: "tokens", usedFraction: 0.25 } }] }],
-			});
-			expect(parsed?.reports[0]?.limits[0]?.amount).toEqual({ unit: "tokens", usedFraction: 0.25 });
-		});
-
-		test("keeps a report's numeric fetchedAt and drops a non-numeric one", () => {
-			const parsed = parseUsageResponse({
-				reports: [
-					{ provider: "zai", fetchedAt: 1_797_405_365_560, limits: [] },
-					{ provider: "anthropic", fetchedAt: "1797405365400", limits: [] },
-				],
-			});
-			expect(parsed?.reports).toEqual([
-				{ provider: "zai", fetchedAt: 1_797_405_365_560, limits: [] },
-				{ provider: "anthropic", limits: [] },
-			]);
-		});
-
-		test("marks header-derived usage metadata without retaining metadata or PII", () => {
-			const parsed = parseUsageResponse({
-				reports: [
-					{ provider: "anthropic", limits: [], metadata: { source: "ratelimit-headers", email: "a@example.com" } },
-					{
-						provider: "openai-codex",
-						limits: [],
-						metadata: { endpoint: "https://example.invalid/usage", headersUpdatedAt: 1_700_000_000_000 },
-					},
-					{
-						provider: "anthropic",
-						limits: [],
-						metadata: { endpoint: "https://example.invalid/usage", accountId: "acct-1" },
-					},
-					{ provider: "zai", limits: [], metadata: { headersUpdatedAt: null } },
-					{ provider: "google", limits: [] },
-				],
-			});
-			expect(parsed?.reports).toEqual([
-				{ provider: "anthropic", headerDerived: true, limits: [] },
-				{ provider: "openai-codex", headerDerived: true, limits: [] },
-				{ provider: "anthropic", limits: [] },
-				{ provider: "zai", limits: [] },
-				{ provider: "google", limits: [] },
-			]);
-			expect(JSON.stringify(parsed)).not.toContain("a@example.com");
-			expect(JSON.stringify(parsed)).not.toContain("acct-1");
-			expect(JSON.stringify(parsed)).not.toContain("metadata");
-		});
-
-		test("normalizes scope.tier into scopeTier and omits empty, non-string, or absent tiers", () => {
-			const parsed = parseUsageResponse({
-				reports: [
-					{
-						provider: "stencil",
-						limits: [
-							{
-								label: "omp pass media",
-								amount: { unit: "percent", usedFraction: 1 },
-								scope: { provider: "stencil", windowId: "30d", tier: "  MeDiA " },
-							},
-							{
-								label: "blank tier",
-								amount: { unit: "percent", usedFraction: 0.1 },
-								scope: { tier: "   " },
-							},
-							{
-								label: "non-string tier",
-								amount: { unit: "percent", usedFraction: 0.2 },
-								scope: { tier: 123 },
-							},
-							{
-								label: "no scope",
-								amount: { unit: "percent", usedFraction: 0.3 },
-							},
-						],
-					},
-				],
-			});
-			expect(parsed?.reports[0]?.limits).toEqual([
-				{ label: "omp pass media", amount: { unit: "percent", usedFraction: 1 }, scopeTier: "media" },
-				{ label: "blank tier", amount: { unit: "percent", usedFraction: 0.1 } },
-				{ label: "non-string tier", amount: { unit: "percent", usedFraction: 0.2 } },
-				{ label: "no scope", amount: { unit: "percent", usedFraction: 0.3 } },
-			]);
-		});
-
-		test("preserves numeric usageAuthRejected in accountsWithoutUsage and ignores non-numeric values", () => {
-			const parsed = parseUsageResponse({
-				reports: [],
-				accountsWithoutUsage: [
-					{ provider: "anthropic", usageAuthRejected: 401 },
-					{ provider: "zai", usageAuthRejected: "403" },
-				],
-			});
-			expect(parsed?.accountsWithoutUsage).toEqual([
-				{ provider: "anthropic", usageAuthRejected: 401 },
-				{ provider: "zai" },
-			]);
-		});
-
-		test("a shape its readers cannot use is undefined, not an empty report list", () => {
-			expect(parseUsageResponse({})).toBeUndefined();
-			expect(parseUsageResponse({ reports: [{ provider: "zai", limits: [{ label: "L" }] }] })).toBeUndefined();
-			expect(parseUsageResponse({ reports: [{ limits: [] }] })).toBeUndefined();
-			expect(parseUsageResponse("nope")).toBeUndefined();
-		});
-
+	describe("parseResetCredits", () => {
 		test("parses resetCredits counts and soonest still-banked expiry without leaking PII or text", () => {
 			const early = "2026-12-25T07:59:00.000Z";
 			const later = "2027-03-09T07:59:00.000Z";
-			const parsed = parseUsageResponse({
-				reports: [
-					{
-						provider: "anthropic",
-						limits: [],
-						resetCredits: {
-							availableCount: 2,
-							redeemableCount: 1,
-							nextCreditId: "secret-credit-id",
-							reason: "owner@example.test",
-							credits: [
-								{
-									id: "c1",
-									title: "Private Reset",
-									status: "redeemed",
-									remainingCount: 0,
-									expiresAt: "2026-12-24T00:00:00.000Z",
-								},
-								{
-									id: "c2",
-									title: "Expired",
-									status: "expired",
-									remainingCount: 1,
-									expiresAt: "2026-12-24T01:00:00.000Z",
-								},
-								{
-									id: "c3",
-									title: "Zero",
-									status: "available",
-									remainingCount: 0,
-									expiresAt: "2026-12-24T02:00:00.000Z",
-								},
-								{ id: "c4", title: "Later", status: "unavailable", remainingCount: 1, expiresAt: later },
-								{ id: "c5", title: "Soonest", status: "available", remainingCount: 1, expiresAt: early },
-							],
+			const parsed = [
+				{
+					availableCount: 2,
+					redeemableCount: 1,
+					nextCreditId: "secret-credit-id",
+					reason: "owner@example.test",
+					credits: [
+						{
+							id: "c1",
+							title: "Private Reset",
+							status: "redeemed",
+							remainingCount: 0,
+							expiresAt: "2026-12-24T00:00:00.000Z",
 						},
-					},
-					{
-						provider: "zai",
-						limits: [],
-						resetCredits: { availableCount: 0, redeemableCount: 0 },
-					},
-				],
-			});
-			expect(parsed?.reports[0]?.resetCredits).toEqual({
+						{
+							id: "c2",
+							title: "Expired",
+							status: "expired",
+							remainingCount: 1,
+							expiresAt: "2026-12-24T01:00:00.000Z",
+						},
+						{
+							id: "c3",
+							title: "Zero",
+							status: "available",
+							remainingCount: 0,
+							expiresAt: "2026-12-24T02:00:00.000Z",
+						},
+						{ id: "c4", title: "Later", status: "unavailable", remainingCount: 1, expiresAt: later },
+						{ id: "c5", title: "Soonest", status: "available", remainingCount: 1, expiresAt: early },
+					],
+				},
+				{ availableCount: 0, redeemableCount: 0 },
+			].map(parseResetCredits);
+			expect(parsed[0]).toEqual({
 				availableCount: 2,
 				redeemableCount: 1,
 				soonestExpiryAt: Date.parse(early),
 			});
-			expect(parsed?.reports[1]?.resetCredits).toBeUndefined();
+			expect(parsed[1]).toBeUndefined();
 			expect(JSON.stringify(parsed)).not.toMatch(/secret-credit-id|owner@example\.test|Private Reset|Soonest/);
 		});
 
@@ -320,59 +168,6 @@ describe("usage", () => {
 				]),
 			).toEqual({ availableCount: 3, redeemableCount: 1, soonestExpiryAt: 100 });
 			expect(mergeResetCredits([])).toBeUndefined();
-		});
-	});
-
-	describe("ompUsageArgs", () => {
-		test("the overlay and profile are global flags before the subcommand", () => {
-			expect(ompUsageArgs({ executable: "/b/omp" })).toEqual([
-				"/b/omp",
-				"usage",
-				"--json",
-				"--redact",
-				"--no-extensions",
-			]);
-			expect(ompUsageArgs({ executable: "/b/omp", overlayConfig: "/h/overlay.yml", profile: "bot" })).toEqual([
-				"/b/omp",
-				"--config",
-				"/h/overlay.yml",
-				"--profile=bot",
-				"usage",
-				"--json",
-				"--redact",
-				"--no-extensions",
-			]);
-		});
-	});
-
-	describe("readOmpUsage (a fake omp executable)", () => {
-		test("answers the limits omp prints", async () => {
-			const reports = [
-				{
-					provider: "anthropic",
-					limits: [{ label: "Claude Weekly", amount: { unit: "percent", remainingFraction: 0.42 } }],
-				},
-			];
-			const generatedAt = Date.UTC(2026, 10, 21, 3, 0, 0);
-			expect(await read(`echo '${JSON.stringify({ generatedAt, reports })}'`)).toEqual({ generatedAt, reports });
-		});
-
-		test("a failing, garbled or unsupported answer rejects with the reason", async () => {
-			await expect(read("exit 3")).rejects.toThrow(/^omp usage exited 3$/);
-			await expect(read("echo not-json")).rejects.toThrow("omp usage answered no JSON");
-			await expect(read(`echo '{"reports":[{"provider":"zai","limits":[{"label":"L"}]}]}'`)).rejects.toThrow(
-				"unsupported omp usage response",
-			);
-		});
-
-		test("a failing omp's last stderr line joins the reason", async () => {
-			await expect(read("echo auth-failed >&2; exit 3")).rejects.toThrow(/^omp usage exited 3: auth-failed$/);
-			// Only the last line: earlier lines stay out of the one-line reason.
-			await expect(read("echo first >&2; echo last >&2; exit 3")).rejects.toThrow(/^omp usage exited 3: last$/);
-		});
-
-		test("the deadline is enforced with the real runner", async () => {
-			await expect(read("exec sleep 30", 300)).rejects.toThrow("omp usage timed out after 0.3s");
 		});
 	});
 });
@@ -683,222 +478,5 @@ describe("usage-limits-agy", () => {
 			expect(result?.accounts.every((a) => a.ok)).toBe(true);
 			expect(seen).toEqual({ "a@example.com": "iso-fresh-a", "b@example.com": "slot-b" });
 		});
-	});
-});
-
-// `omp usage --json`의 disabledCredentials(OAuth 자격증명 비활성)를 프로바이더 단위로 1회만 알리는지 확인한다.
-const NOW = Date.parse("2026-12-12T06:00:00Z");
-
-describe("disabled-credential ledger", () => {
-	test("reads a missing or corrupt ledger as the first look", () => {
-		expect(parseDisabledTold(undefined)).toBeUndefined();
-		expect(parseDisabledTold("")).toBeUndefined();
-		expect(parseDisabledTold("x")).toBeUndefined();
-		expect(parseDisabledTold("{}")).toBeUndefined();
-		expect(parseDisabledTold("[]")).toEqual([]);
-	});
-
-	test("keeps only non-empty provider strings, deduped and sorted", () => {
-		expect(parseDisabledTold('["zai","anthropic","zai","","  "]')).toEqual(["anthropic", "zai"]);
-		expect(parseDisabledTold('["zai",1,null]')).toEqual(["zai"]);
-	});
-
-	test("counts each provider once and ignores the rest of a credential entry", () => {
-		const providers = disabledProvidersOf({
-			reports: [],
-			disabledCredentials: [{ provider: " anthropic " }, { provider: "anthropic" }, { provider: "zai" }],
-		});
-		expect(providers).toEqual(["anthropic", "zai"]);
-		expect(disabledProvidersOf({ reports: [] })).toEqual([]);
-	});
-
-	test("a provider is new only until the ledger records it", () => {
-		expect(newlyDisabled([], ["anthropic"])).toEqual(["anthropic"]);
-		expect(newlyDisabled(["anthropic"], ["anthropic", "zai"])).toEqual(["zai"]);
-		expect(newlyDisabled(["anthropic", "zai"], ["zai"])).toEqual([]);
-	});
-
-	test("the next ledger keeps told providers that are still listed and drops the ones that left", () => {
-		// anthropic stays told, zai is newly alerted, codex left the list: a later codex entry alerts again.
-		expect(withDisabledTold(["anthropic", "codex"], ["anthropic", "zai"], ["zai"])).toEqual(["anthropic", "zai"]);
-		// a post that failed keeps the provider out, so the next poll tells it again.
-		expect(withDisabledTold(["anthropic"], ["anthropic", "zai"], [])).toEqual(["anthropic"]);
-	});
-
-	test("the notice names providers, not accounts", () => {
-		const text = formatDisabledNotice(["anthropic", "someone-else"]);
-		expect(text).toContain("Claude(anthropic)");
-		expect(text).toContain("someone-else");
-		expect(text).not.toContain("@");
-		expect(text).toContain("`omp login`");
-		expect(text).not.toContain("/mcp reauth");
-	});
-
-	test("an MCP login names its host once and points at /mcp reauth, not omp login", () => {
-		const text = formatDisabledNotice([
-			"mcp_oauth:https://wiki.example.com/mcp",
-			"mcp_oauth:profile:default:https://wiki.example.com/mcp",
-			"mcp_oauth:profile:work:https://me:TEST-pw@tools.example.com:8443/TEST-path?key=TEST-key#TEST-frag",
-		]);
-		expect(text.split("\n")[0]).toEndWith(": wiki.example.com, tools.example.com:8443");
-		expect(text).toContain("`/mcp reauth <서버 이름>`");
-		expect(text).not.toContain("omp login");
-		expect(text).not.toContain("TEST-");
-	});
-
-	test("model accounts and MCP logins that arrive together get separate blocks", () => {
-		const mcp = "mcp_oauth:profile:default:https://wiki.example.com/mcp";
-		expect(formatDisabledNotice(["anthropic", mcp, "zai"])).toBe(
-			`${formatDisabledNotice(["anthropic", "zai"])}\n\n${formatDisabledNotice([mcp])}`,
-		);
-	});
-
-	test.each([
-		["mcp_oauth_1a2b3c", "mcp_oauth_1a2b3c"],
-		["mcp_oauth:profile:default", "mcp_oauth:profile:default"],
-		["mcp_oauth:team:x:https://wiki.example.com/mcp", "mcp_oauth:team:x:https://wiki.example.com/mcp"],
-		[
-			"mcp_oauth:team:x:https://me:TEST-pw@wiki.example.com/mcp?key=TEST-key",
-			"mcp_oauth:team:x:https://wiki.example.com/mcp",
-		],
-	])("an MCP key of another shape is shown as is, minus account and query: %s", (key, shown) => {
-		const text = formatDisabledNotice([key]);
-		expect(text.split("\n")[0]).toEndWith(`: ${shown}`);
-		expect(text).not.toContain("omp login");
-	});
-});
-
-describe("DaemonQuotaGate disabled-credential alerts", () => {
-	let home: TestHome;
-
-	beforeEach(() => {
-		home = makeHome("jabbu-oauth-disabled-");
-	});
-
-	afterEach(() => {
-		home.remove();
-	});
-
-	/** Raw `omp usage --json` stdout with `providers` disabled; each entry also carries fields omp reports but we must not echo. */
-	const usageStdout = (providers: readonly string[]): string =>
-		JSON.stringify({
-			reports: [{ provider: "anthropic", limits: [] }],
-			...(providers.length === 0
-				? {}
-				: {
-						disabledCredentials: providers.map((provider) => ({
-							provider,
-							identity: "owner@example.com",
-							cause: "invalid_grant",
-						})),
-					}),
-		});
-
-	const runnerFor =
-		(payload: () => string): ProcessRunner =>
-		async () => ({ code: 0, timedOut: false, stdout: payload() });
-
-	/** A live-config context with one fake Discord adapter that records what the owner would see. */
-	const context = (store: Store, posts: string[], logs: string[], answer: { ok: boolean }): DaemonContext => {
-		const clock = { now: () => NOW };
-		const config: JabbuConfig = { ...home.config, quotaGate: { pollMinutes: 5 } };
-		const adapter = {
-			platform: "discord",
-			postNotice: async (_channel: string, text: string): Promise<boolean> => {
-				if (!answer.ok) return false;
-				posts.push(text);
-				return true;
-			},
-		};
-		return {
-			get options() {
-				return { config };
-			},
-			clock,
-			log: createLogger({ sink: (line) => logs.push(line), clock, redact }),
-			store,
-			adapters: new Map([["discord", adapter]]),
-		} as unknown as DaemonContext;
-	};
-
-	test("alerts once per new provider, stays quiet while it lasts, and alerts again after it clears and returns", async () => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW });
-		try {
-			store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
-			const posts: string[] = [];
-			const logs: string[] = [];
-			let providers = ["anthropic"];
-			const gate = new DaemonQuotaGate(
-				context(store, posts, logs, { ok: true }),
-				runnerFor(() => usageStdout(providers)),
-			);
-
-			// First tick: the list may predate this daemon, so it is only recorded.
-			await gate.pollNow();
-			expect(posts).toEqual([]);
-			expect(store.getCursor(OAUTH_DISABLED_CURSOR)).toBe('["anthropic"]');
-			expect(logs.some((line) => line.includes("oauth_disabled_first_suppressed"))).toBe(true);
-
-			// Same list again: nothing new, nothing told.
-			await gate.pollNow();
-			expect(posts).toEqual([]);
-
-			// A new provider appears: exactly one notice, naming the provider and no account identity.
-			providers = ["anthropic", "zai"];
-			await gate.pollNow();
-			expect(posts).toHaveLength(1);
-			expect(posts[0]).toContain("ZAI(zai)");
-			expect(posts[0]).not.toContain("owner@example.com");
-			expect(store.getCursor(OAUTH_DISABLED_CURSOR)).toBe('["anthropic","zai"]');
-
-			// Still disabled on the next poll: no duplicate.
-			await gate.pollNow();
-			expect(posts).toHaveLength(1);
-
-			// zai recovers and leaves the list: the ledger drops it without a notice.
-			providers = ["anthropic"];
-			await gate.pollNow();
-			expect(posts).toHaveLength(1);
-			expect(store.getCursor(OAUTH_DISABLED_CURSOR)).toBe('["anthropic"]');
-
-			// It breaks again: told a second time.
-			providers = ["anthropic", "zai"];
-			await gate.pollNow();
-			expect(posts).toHaveLength(2);
-			expect(posts[1]).toContain("ZAI(zai)");
-		} finally {
-			store.close();
-		}
-	});
-
-	test("a notice that fails to post is retried on the next poll instead of being marked told", async () => {
-		const store = openBotStore(join(home.dir, "jabbu.db"), { now: () => NOW });
-		try {
-			store.setOwnerHome({ platform: "discord", conversationId: OWNER_DM });
-			const posts: string[] = [];
-			const logs: string[] = [];
-			const answer = { ok: false };
-			let providers = ["anthropic"];
-			const gate = new DaemonQuotaGate(
-				context(store, posts, logs, answer),
-				runnerFor(() => usageStdout(providers)),
-			);
-			await gate.pollNow();
-			expect(store.getCursor(OAUTH_DISABLED_CURSOR)).toBe('["anthropic"]');
-
-			providers = ["anthropic", "zai"];
-			await gate.pollNow();
-			expect(posts).toEqual([]);
-			expect(store.getCursor(OAUTH_DISABLED_CURSOR)).toBe('["anthropic"]');
-			expect(logs.some((line) => line.includes("oauth_disabled_notice_failed"))).toBe(true);
-
-			answer.ok = true;
-			await gate.pollNow();
-			expect(posts).toHaveLength(1);
-			expect(posts[0]).toContain("ZAI(zai)");
-			expect(store.getCursor(OAUTH_DISABLED_CURSOR)).toBe('["anthropic","zai"]');
-		} finally {
-			store.close();
-		}
 	});
 });

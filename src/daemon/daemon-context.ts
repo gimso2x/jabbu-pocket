@@ -35,11 +35,6 @@ export interface DaemonContext {
 	readonly hostMcp?: HostMcpServer | undefined;
 	/** Starts one idle sweep now (a lane start was refused for sessions or memory); a sweep already running absorbs it. */
 	readonly requestIdleSweep: () => void;
-	readonly quotaRefusal?: (model: string | undefined, originKey?: string) => string | undefined;
-	readonly isQuotaHeld?: (originKey: string) => boolean;
-	/** An owner message waits behind that hold: its thread is told once per hold. */
-	readonly onQuotaHeldMessage?: (originKey: string, threadRef: string) => void;
-	readonly onQuotaError?: (info: { originKey: string; threadRef: string; model?: string; reason: string }) => void;
 	/** The cut the last `drain_cut` recorded, if any; `drain_cut_status` answers with it for the matching apply stamp. */
 	lastDrainCut?: { applyStamp: string; opRefs: number; approvals: number };
 }
