@@ -1364,6 +1364,35 @@ describe("council noToolModels", () => {
 		for (const c of chunks) expect(Buffer.byteLength(c, "utf8")).toBeLessThanOrEqual(600);
 	});
 
+	test("splitMaterialChunks stops cleanly at maxChunks and matches an uncapped prefix", () => {
+		const multiDiff = Array.from(
+			{ length: 100 },
+			(_, i) => `diff --git a/f${i}.ts b/f${i}.ts\n@@ -1 +1 @@\n+${"x".repeat(450)}\n`,
+		).join("");
+		const uncapped = splitMaterialChunks(multiDiff, 600, Number.POSITIVE_INFINITY);
+		expect(uncapped.truncated).toBe(false);
+		expect(uncapped.chunks.length).toBeGreaterThan(10);
+
+		const exact = splitMaterialChunks(multiDiff, 600, uncapped.chunks.length);
+		expect(exact.truncated).toBe(false);
+		expect(exact.chunks).toEqual(uncapped.chunks);
+
+		const capped = splitMaterialChunks(multiDiff, 600, 4);
+		expect(capped.truncated).toBe(true);
+		expect(capped.chunks).toEqual(uncapped.chunks.slice(0, 4));
+		for (const c of capped.chunks) expect(Buffer.byteLength(c, "utf8")).toBeLessThanOrEqual(600);
+
+		const zero = splitMaterialChunks(multiDiff, 600, 0);
+		expect(zero).toEqual({ chunks: [], truncated: true });
+
+		const plainBig = Array.from({ length: 200 }, (_, i) => `line-${i} ${"가".repeat(40)}\n`).join("");
+		const plainCapped = splitMaterialChunks(plainBig, 600, 3);
+		const plainUncapped = splitMaterialChunks(plainBig, 600, Number.POSITIVE_INFINITY);
+		expect(plainCapped.truncated).toBe(true);
+		expect(plainCapped.chunks).toEqual(plainUncapped.chunks.slice(0, 3));
+		for (const c of plainCapped.chunks) expect(Buffer.byteLength(c, "utf8")).toBeLessThanOrEqual(600);
+	});
+
 	test("runNoToolCall chunks large files and synthesizes a combined answer", async () => {
 		const dir = mkdtempSync(join(tmpdir(), "council-chunk-"));
 		try {

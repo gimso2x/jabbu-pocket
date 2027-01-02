@@ -35,8 +35,8 @@
 		"@types/bun": "^1.5.0",
 		"chat": "^4.49.0",
 		"fast-check": "^4.11.1",
-		"knip": "^6.56.2",
-		"oxc-parser": "^0.163.0",
+		"knip": "^6.59.0",
+		"oxc-parser": "^0.165.1",
 		"typescript": "^7.1.2"
 	}
 }

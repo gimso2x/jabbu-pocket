@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { runningStatusText } from "../src/channel/text";
 import { OriginMailbox, type TurnProgress } from "../src/core/mailbox";
-import { OWNER_STOPPED_TEXT } from "../src/core/mailbox-notices";
+import { OWNER_STOPPED_TEXT, STEER_ANSWER_NOTE } from "../src/core/mailbox-notices";
 import { sentAfterOf } from "../src/core/mailbox-stop";
 import { MAX_STEERS } from "../src/core/mailbox-types";
 import { OriginRouter, openBotStore, sessionDirFor } from "../src/core/origin";
@@ -66,7 +66,8 @@ describe("mailbox-steer-cap", () => {
 	}
 
 	/** A steer's driver call: the text under the Discord target line. */
-	const steerCall = (text: string): string => `steer:${injectTargetLine(ORIGIN, text)}\n\n[현재 요청]\n${text}`;
+	const steerCall = (text: string): string =>
+		`steer:${injectTargetLine(ORIGIN, text)}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n${text}`;
 	const steersOf = (driver: FakeOmpDriver): string[] => driver.calls.filter((c) => c.startsWith("steer:"));
 	const promptsOf = (driver: FakeOmpDriver): string[] => driver.calls.filter((c) => c.startsWith("prompt:"));
 
@@ -354,7 +355,9 @@ describe("mailbox-steer-note", () => {
 			await router.route(lead);
 			await router.route(steer);
 			const driver = drivers[0] as QueuedAbortDriver;
-			expect(driver.calls).toContain(`steer:${injectTargetLine(ORIGIN, "보충 지시")}\n\n[현재 요청]\n보충 지시`);
+			expect(driver.calls).toContain(
+				`steer:${injectTargetLine(ORIGIN, "보충 지시")}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n보충 지시`,
+			);
 			expect(store.getInbound(steer.platformMessageId)?.state).toBe("dispatched");
 			driver.failTurn("agy rate limited (429): 쿼터 초과 (steer 1건 미전달)");
 			await mailbox.sweepIdle();

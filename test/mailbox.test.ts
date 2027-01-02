@@ -29,6 +29,7 @@ import {
 	noticeWithProgress,
 	OWNER_STOPPED_TEXT,
 	STALE_STOP_TEXT,
+	STEER_ANSWER_NOTE,
 	STEER_BEFORE_ANSWER_SEEN_NOTE,
 } from "../src/core/mailbox-notices";
 import { readSessionCreateBudget, recordSessionCreateFailure } from "../src/core/mailbox-session-guard";
@@ -317,14 +318,15 @@ function writeSavedSession(originKey: string, model: string): string {
 const DM_ID = "200000000000000001";
 const CH_ID = "300000000000000001";
 const ORIGIN = `discord/dm/${DM_ID}`;
-/** The text a Discord turn or steer reaches the child with: the `[inject 대상]` line, then the request. */
+/** The text a Discord turn reaches the child with: the `[inject 대상]` line, then the request. */
 function turn(text: string, originKey: string = ORIGIN): string {
 	return `${injectTargetLine(originKey, text)}\n\n${CURRENT_REQUEST_MARKER}\n${text}`;
 }
 /** The `[inject 대상]` line and its blank line, for assertions on prompts that carry other blocks after it. */
 const turnHead = (originKey: string) => `${injectTargetLine(originKey, "x")}\n\n`;
 const P = (text: string, originKey?: string) => `prompt:${turn(text, originKey)}`;
-const S = (text: string, originKey?: string) => `steer:${turn(text, originKey)}`;
+const S = (text: string, originKey: string = ORIGIN) =>
+	`steer:${turnHead(originKey)}${STEER_ANSWER_NOTE}\n\n${CURRENT_REQUEST_MARKER}\n${text}`;
 let dir: string;
 let clock: FakeClock;
 let store: Store;
@@ -604,7 +606,7 @@ describe("mailbox: prompt vs steer", () => {
 		expect(store.getInbound(b.platformMessageId)?.state).toBe("answered");
 		const deliveries = store.listDeliveries({ originKey: ORIGIN });
 		expect(deliveries.filter((d) => d.threadRef === a.threadRef).map((d) => d.body)).toEqual([
-			`ECHO ${turn("first")} | ${turn("second")}`,
+			`ECHO ${turn("first")} | ${S("second").slice("steer:".length)}`,
 		]);
 		// `second` came from its own thread: it gets the steered-thread pointer, not the answer.
 		expect(deliveries.filter((d) => d.threadRef === b.threadRef)).toHaveLength(1);
@@ -2423,14 +2425,14 @@ describe("mailbox: an owner steer written before the turn's answer reached the o
 		expect(store.listDeliveries({ originKey: ORIGIN }).map((d) => d.body)).toEqual([ANSWER]);
 		await mailbox.resumePending();
 		expect(steers(driver)).toEqual([
-			`steer:${turnHead(ORIGIN)}${STEER_BEFORE_ANSWER_SEEN_NOTE}\n\n[현재 요청]\n어디갔어 쑥`,
+			`steer:${turnHead(ORIGIN)}${STEER_BEFORE_ANSWER_SEEN_NOTE}\n\n${STEER_ANSWER_NOTE}\n\n[현재 요청]\n어디갔어 쑥`,
 		]);
 		clock.advance(1000);
 		await router.route(msg("취소해"));
 		expect(steers(driver).at(-1)).toBe(S("취소해"));
 	});
 
-	test("AC-2: a turn without an answer steers the text as is", async () => {
+	test("AC-2: a turn without an answer steers the text with the answer note only", async () => {
 		driverOptions = { holdTurns: true };
 		await router.route(msg("상태 확인해"));
 		const driver = drivers[0] as SteerFailingDriver;
@@ -2439,6 +2441,13 @@ describe("mailbox: an owner steer written before the turn's answer reached the o
 		driver.emitTestEvent({ type: "tool_execution_start", toolCallId: "c0", toolName: "bash" });
 		await router.route(msg("어디갔어 쑥"));
 		expect(steers(driver)).toEqual([S("어디갔어 쑥")]);
+	});
+
+	test("a steered slash command carries no answer note, so omp still reads it as a command", async () => {
+		driverOptions = { holdTurns: true };
+		await router.route(msg("상태 확인해"));
+		await router.route(msg("/skill:demo 해줘"));
+		expect(steers(drivers[0] as SteerFailingDriver)).toEqual(["steer:/skill:demo 해줘"]);
 	});
 
 	test("AC-2: the note tells the model to handle a new question, instruction or command", () => {
