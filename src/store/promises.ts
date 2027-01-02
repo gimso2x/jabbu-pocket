@@ -3,12 +3,7 @@ import { DELIVERIES, INBOUND_COLUMNS } from "./db-rows";
 import { type Cell, col, expr, hidden, type RowOf, Table } from "./table";
 
 export type PromiseCloseReason =
-	| "followed"
-	| "covered"
-	| "origin_gone"
-	| "origin_reset"
-	| "thread_gone"
-	| "wake_failed";
+	"followed" | "covered" | "origin_gone" | "origin_reset" | "thread_gone" | "wake_failed";
 
 type PromiseState = "open" | "waking" | "woken" | "closed";
 

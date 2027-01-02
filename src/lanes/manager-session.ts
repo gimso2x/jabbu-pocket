@@ -3,5 +3,4 @@
 
 /** What `jabbu-pocket lanes attach` gets: the file the terminal omp resumes, in the lane's cwd and session dir. */
 export type LaneAttachOutcome =
-	| { ok: true; sessionFile: string; cwd: string; sessionDir: string }
-	| { ok: false; error: string };
+	{ ok: true; sessionFile: string; cwd: string; sessionDir: string } | { ok: false; error: string };
