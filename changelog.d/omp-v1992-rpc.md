@@ -1,1 +1,0 @@
-- omp RPC: `leafId()` 조회에 `get_entries` `limit: 1` 페이지네이션을 적용해 대용량 세션 재개 시 64 MiB 프레임 한도 초과를 막고, `omp` 19.9.2의 `advisor_reviewing_changed`·`paused_changed` 이벤트와 `!status` 어드바이저 검토·일시정지 표시를 지원합니다.
