@@ -411,10 +411,10 @@ describe("units", () => {
 			["jabbu-gc.service", "gc --after-backup"],
 			["jabbu-dashboard.service", "dashboard"],
 		] as const) {
-			// `--no-env-file`: the daemon took `~/.env` in through Bun's automatic loading and handed it to every omp
-			// child, so each rendered service starts bun with the flag (src/omp/env.ts decides what the child may see).
+			// `--no-env-file --config=/dev/null`: the daemon took `~/.env` in through Bun's automatic loading and handed it to every omp
+			// child, so each rendered service starts bun with the flags (src/omp/env.ts decides what the child may see).
 			expect(units.get(name)).toContain(
-				`\nExecStart=${process.execPath} --no-env-file ${join(REPO, "src", "main.ts")} ${command}\n`,
+				`\nExecStart=${process.execPath} --no-env-file --config=/dev/null ${join(REPO, "src", "main.ts")} ${command}\n`,
 			);
 		}
 		expect(units.get("jabbu.service")?.split("\n")).toEqual(
@@ -632,14 +632,14 @@ describe("units", () => {
 		expect(run.err).toContain("JABBU_HOME");
 	});
 
-	test("--no-env-file survives the ExecStart rewrite and is on all four services", () => {
-		// The flag sits between @BUN@ and @REPO_DIR@, the one place the rewrite walks through: a regex that only knows
+	test("both bun flags survive the ExecStart rewrite and are on all four services", () => {
+		// The flags sit between @BUN@ and @REPO_DIR@, the one place the rewrite walks through: a regex that only knows
 		// `@BUN@ @REPO_DIR@` would drop it, and the field list below names every service template on disk.
 		for (const name of SERVICES) {
 			const template = readFileSync(join(REPO, "packaging", name), "utf8");
-			expect(template).toMatch(/^ExecStart=@BUN@ --no-env-file @REPO_DIR@\/src\/main\.ts \S/m);
+			expect(template).toMatch(/^ExecStart=@BUN@ --no-env-file --config=\/dev\/null @REPO_DIR@\/src\/main\.ts \S/m);
 			const text = renderUnit(name, template, { bun: "/opt/bun", repoDir: "/srv/repo", home: "/home/a" });
-			expect(text).toContain("\nExecStart=/opt/bun --no-env-file /srv/repo/src/main.ts ");
+			expect(text).toContain("\nExecStart=/opt/bun --no-env-file --config=/dev/null /srv/repo/src/main.ts ");
 			expect(text).not.toContain("--no-env-file --no-env-file");
 		}
 	});

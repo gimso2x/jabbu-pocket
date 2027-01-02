@@ -51,6 +51,7 @@ import type { Gate } from "../src/ops/gates";
 import type { SweepHeartbeat } from "../src/ops/heartbeat";
 import { RESTART_CUT_FILE } from "../src/ops/recovery-restart-cut";
 import type { RunResult } from "../src/ops/run-types";
+import { renderUnits } from "../src/ops/units-render";
 import { SCHEMA_VERSION } from "../src/store/schema-version";
 import { discordConfig } from "./helpers/core-fixtures-c";
 import { copyRepo, fixtureTemplate, git, makeRepo } from "./helpers/git-fixtures";
@@ -240,7 +241,7 @@ describe("apply", () => {
 				// The preflight show asks for ExecStart and ActiveEnterTimestamp together; the answer carries both.
 				const execStart =
 					world.execStart ??
-					`ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file ${join(repo, "src", "main.ts")} daemon ; }`;
+					`ExecStart={ path=/usr/bin/bun ; argv[]=/usr/bin/bun --no-env-file --config=/dev/null ${join(repo, "src", "main.ts")} daemon ; }`;
 				return ok(`${execStart.trimEnd()}\nActiveEnterTimestamp=${world.activeEnterUnix}\n`);
 			}
 			if (cmd[0] === "systemctl" && cmd[2] === "show") return ok(`${world.activeEnterUnix}\n`);
@@ -938,6 +939,34 @@ describe("apply", () => {
 			expect(exitCode).toBe(0);
 		});
 
+		test("an installed unit with only --no-env-file still counts as this checkout's daemon", async () => {
+			const argv = `/usr/bin/bun --no-env-file ${join(repo, "src", "main.ts")} daemon`;
+			const execStart = `ExecStart={ path=/usr/bin/bun ; argv[]=${argv} ; }`;
+			const run = async (cmd: string[]): Promise<RunResult> => ({
+				code: 0,
+				stdout:
+					cmd[2] === "list-units"
+						? "jabbu.service loaded active running x\n"
+						: `${execStart}\nEnvironment=PATH=/b\nId=jabbu.service`,
+				stderr: "",
+			});
+			expect(await findDaemonUnits(run, "/b", repo, "/h/.jabbu")).toEqual([{ unit: "jabbu", homeDir: "/h/.jabbu" }]);
+			const { exitCode } = await applyIn({ execStart: `${execStart}\n` });
+			expect(exitCode).toBe(0);
+		});
+
+		test("every rendered service puts both bun flags right before main.ts", () => {
+			const checkoutDir = join(import.meta.dir, "..");
+			const services = renderUnits({ bun: "/opt/bun", repoDir: checkoutDir, home: "/home/a" }).filter((unit) =>
+				unit.name.endsWith(".service"),
+			);
+			expect(services.length).toBe(4);
+			for (const unit of services)
+				expect(unit.text).toContain(
+					`\nExecStart=/opt/bun --no-env-file --config=/dev/null ${checkoutDir}/src/main.ts `,
+				);
+		});
+
 		test("with no systemd user session the SKIP says to restart the daemon by hand", async () => {
 			const { world, exitCode, receipt } = await applyIn({ activeRc: 1, userSession: false });
 			expect(exitCode).toBe(3);
@@ -1374,6 +1403,7 @@ describe("apply", () => {
 				"/h/.bun/bin/bun",
 				// The detached apply starts bun the way the service units do: no `~/.env` swept into the child's env.
 				"--no-env-file",
+				"--config=/dev/null",
 				"/r/src/main.ts",
 				"apply",
 				"--stamp",

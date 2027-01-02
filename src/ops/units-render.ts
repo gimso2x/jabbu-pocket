@@ -46,7 +46,7 @@ export function renderUnit(name: string, template: string, values: UnitValues): 
 		PATH: path,
 	};
 	// One pass over the template: a substituted value is never scanned again, so a placeholder-looking path stays literal.
-	// `ExecStart=` keeps whatever flags the template puts between the bun and the checkout (`--no-env-file`): they are the
+	// `ExecStart=` keeps whatever flags the template puts between the bun and the checkout (`--no-env-file --config=/dev/null`): they are the
 	// template author's words, so they go out as written, only the two paths are quoted and `%`-escaped.
 	let text = template.replace(
 		/^Environment=PATH=@PATH@$|^(ExecStart=)@BUN@((?: +\S+)*) @REPO_DIR@(\S*)|@(BUN|REPO_DIR|HOME|PATH)@/gm,

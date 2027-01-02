@@ -1,0 +1,3 @@
+- 낯선 폴더: `jb`·서비스 유닛·`jb update`·분리 실행 apply가 `bun --no-env-file --config=/dev/null`로 떠서, 그 폴더의 `.env`와 `bunfig.toml` `preload`가 우리 명령에 섞이지 않습니다. 설치된 유닛은 `jb units render`로 다시 깔아야 새 플래그가 적용됩니다.
+- 스레드 시작 글: 남이 쓴 글(웹후크 알림 포함)에 연 스레드에서 처음 부르면 그 글의 본문과 임베드 글을 인용 자료로 함께 읽습니다.
+- 설치 재실행: `install.sh`가 `bun install`이 끝나기 전에 실패하면 이번에 만든 폴더를 지워 그대로 다시 실행할 수 있습니다.

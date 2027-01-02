@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { attempt, errorMessage } from "../attempt";
 import { BackupUnusableError, findBun, isExecutableFile, SYSTEMCTL_TIMEOUT_MS, spawnRunner } from "../ops/apply";
 import { RestoreError, verifyRestoreCopy } from "../ops/restore-verify";
+import { JABBU_BUN_FLAGS } from "../safety/prompt";
 import { command, fail } from "./command";
 import { CHECK_BACKUP_MIGRATES_USAGE } from "./usage";
 
@@ -40,7 +41,7 @@ export async function revalidateBackup(homeDir: string, pathEnv: string, backupF
 	const bun = findBun(pathEnv, isExecutableFile);
 	if (bun === undefined) throw new Error(`bun을 PATH에서 찾지 못했습니다(${pathEnv})`);
 	const checked = await spawnRunner(
-		[bun, join(REPO_DIR, "src", "main.ts"), "check-backup-migrates", backupFile, "--home", homeDir],
+		[bun, ...JABBU_BUN_FLAGS, join(REPO_DIR, "src", "main.ts"), "check-backup-migrates", backupFile, "--home", homeDir],
 		{ env: { PATH: pathEnv }, timeoutMs: SYSTEMCTL_TIMEOUT_MS },
 	);
 	if (checked.code === 0) return;

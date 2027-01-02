@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { redactHistoricalAttachments } from "../channel/attachment-scope";
+import type { Logger } from "../log";
 import { redact, truncateUtf8 } from "../redact";
 import type { Store } from "../store/db";
 import type { InboundRow } from "../store/db-rows";
@@ -113,6 +114,8 @@ function washedPreview(text: string, max = THREAD_ANSWER_PREVIEW_CHARS): string 
 export interface ThreadMessage {
 	ts: string;
 	text: string;
+	/** Text of the message's embeds; only quoted paths read it (a link preview must not pass as the bot's own words). */
+	embedded?: string | undefined;
 	/** User id of the author (this bot's own posts carry its bot user id). */
 	user?: string | undefined;
 	botId?: string | undefined;
@@ -144,6 +147,18 @@ function tsBefore(a: string, b: string): boolean {
 	return /^[0-9]+$/.test(a) && /^[0-9]+$/.test(b) ? BigInt(a) < BigInt(b) : Number(a) < Number(b);
 }
 
+/** What a quoted message says: its text, then its embeds' text. */
+function quotedText(m: ThreadMessage): string {
+	return [m.text, m.embedded].filter(Boolean).join("\n");
+}
+
+/** One message as a quoted-fence entry: author and time, then the text with secrets and past attachment handles washed. */
+function quotedEntry(m: ThreadMessage, selfUserId: string, maxBytes: number): string {
+	const who = m.user === selfUserId ? "이 봇" : (m.user ?? m.botId ?? "알 수 없음").replace(/[^A-Za-z0-9_]/g, "");
+	const ms = m.at ?? Number(m.ts) * 1000;
+	return `[${who} ${Number.isFinite(ms) ? new Date(ms).toISOString() : m.ts}]\n${truncateUtf8(redactHistoricalAttachments(redact(quotedText(m))), maxBytes)}`;
+}
+
 /**
  * Thread context for a peer bot's request: the thread root plus every other message after this bot's last post in
  * the thread (this bot's own posts are left out, the request itself too), at most 30 messages — the root
@@ -163,12 +178,7 @@ export function peerThreadContextBlock(
 	const picked = [root, ...messages.slice(Math.max(lastSelf + 1, 1))]
 		.filter((m, i) => i === 0 || (m.user !== selfUserId && tsBefore(m.ts, currentTs)))
 		.filter((_, i, all) => i === 0 || i > all.length - PEER_CONTEXT_MAX_MESSAGES);
-	const render = (m: ThreadMessage): string => {
-		const who = m.user === selfUserId ? "이 봇" : (m.user ?? m.botId ?? "알 수 없음").replace(/[^A-Za-z0-9_]/g, "");
-		const ms = m.at ?? Number(m.ts) * 1000;
-		return `[${who} ${Number.isFinite(ms) ? new Date(ms).toISOString() : m.ts}]\n${truncateUtf8(redactHistoricalAttachments(redact(m.text)), PEER_CONTEXT_MESSAGE_CHARS)}`;
-	};
-	const entries = picked.map(render);
+	const entries = picked.map((m) => quotedEntry(m, selfUserId, PEER_CONTEXT_MESSAGE_CHARS));
 	const body = wrapQuoted(entries, fenceId, "스레드 맥락 글");
 	if (body === "") return null;
 	return [THREAD_CONTEXT_HEADER, `스레드 ${threadRef} — 시작 글과 이 봇의 마지막 글 이후(오래된 순):`, body].join("\n");
@@ -180,4 +190,21 @@ export function ownerThreadRootBlock(root: ThreadMessage, threadRef: string): st
 	const preview = washedPreview(root.text, MAX_THREAD_ROOT_CHARS);
 	const when = Number.isFinite(ms) ? new Date(ms).toISOString() : root.ts;
 	return `${THREAD_CONTEXT_HEADER}\n스레드 ${threadRef} — 이 스레드를 연 것은 이 봇의 글이다:\n${THREAD_ANSWER_LINE}(시작 글, ${when}): ${preview}`;
+}
+
+/**
+ * Context of an owner reply's thread opened on a post that is not this bot's (an alert, a webhook card): the root in a quoted
+ * fence, scanned for injected instructions. Null when the post carries no text.
+ */
+export function foreignThreadRootBlock(
+	root: ThreadMessage,
+	selfUserId: string,
+	threadRef: string,
+	log: Pick<Logger, "info">,
+	fenceId: string = randomBytes(8).toString("hex"),
+): string | null {
+	if (quotedText(root).trim() === "") return null;
+	const entry = quotedEntry(root, selfUserId, MAX_THREAD_ROOT_CHARS);
+	const body = wrapQuoted([entry], fenceId, "스레드 시작 글", log);
+	return `${THREAD_CONTEXT_HEADER}\n스레드 ${threadRef} — 이 스레드를 연 시작 글:\n${body}`;
 }

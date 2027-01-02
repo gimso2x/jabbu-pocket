@@ -3457,12 +3457,16 @@ describe("discord-thread-context", () => {
 			expect(reads).toEqual([{ method: "listMessages", channelId: CH, after: String(BigInt(THREAD) - 1n), limit: 1 }]);
 		});
 
-		test("a thread whose root the owner wrote gets no context", async () => {
+		test("a thread whose root the owner wrote carries it quoted, not as the bot's post", async () => {
 			await boot();
 			discord.history.set(CH, [{ ...botRoot("OWNERROOT 내가 쓴 글"), author: { id: OWNER } }]);
 			await discord.emitMessage(ownerReply("REPLY 이어서"));
 			await discord.waitForPosts((text) => text.includes("ECHO"));
-			expect(prompts()[0]).toBe(turnPrompt(THREAD_ORIGIN, "REPLY 이어서"));
+			const prompt = prompts()[0] ?? "";
+			expect(prompt).toContain(`[${OWNER} `);
+			expect(prompt).toContain("OWNERROOT 내가 쓴 글");
+			expect(prompt).toContain("<<<quoted-");
+			expect(prompt).not.toContain("이 봇의 글");
 		});
 
 		test("an injected instruction in the bot-posted root gets the injection warning", async () => {
