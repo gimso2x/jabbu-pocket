@@ -58,7 +58,7 @@ describe("cli-help", () => {
 	});
 	afterEach(() => home.remove());
 
-	/** Commands that did not answer `<cmd> --help` before; `init`, `apply`, `onboarding`, `check-backup-migrates`, `lanes` already did. */
+	/** Commands that did not answer `<cmd> --help` before; `init`, `apply`, `check-backup-migrates`, `lanes` already did. */
 	const COMMANDS = [
 		"status",
 		"doctor",

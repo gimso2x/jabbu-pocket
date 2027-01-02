@@ -60,7 +60,7 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 
 | 어디 | 조각(순서대로) | 언제 | 상한 | 만드는 곳 |
 | --- | --- | --- | --- | --- |
-| 시스템 프롬프트(자식 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 든다(본문 채널, 레인 채널 없음, 온보딩, 피어, 모니터 시간대 오프셋). 스레드·시각마다 달라지는 값은 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
+| 시스템 프롬프트(자식 띄울 때 한 번) | 정적 바닥글 | 자식마다. 캐시가 살아 있으면 정적 바닥글·오너 문서는 앞서 쓴 본을 그대로 쓴다. 동적 바닥글에는 대화 종류에 따라 달라지는 줄만 든다(본문 채널, 레인 채널 없음, 피어, 모니터 시간대 오프셋). 스레드·시각마다 달라지는 값은 넣지 않는다(I25) | 고정 문구 | `src/safety/floors-text.ts`, `src/safety/prompt.ts`(`spawnSystemPrompt`) |
 | 시스템 프롬프트(자식 띄울 때 한 번) | 오너 문서(soul·owner·컨텍스트맵·persona) | 위와 같다 | 상한 없음 | `src/safety/prompt-files.ts` |
 | 시스템 프롬프트(자식 띄울 때 한 번) | 동적 바닥글(`## 이 대화`) | 위와 같다 | 상한 없음 | `src/safety/prompt.ts`(`FloorsDynamicLine`) |
 | 도구 정의 | 대화 종류에 맞는 호스트 도구 스키마 | 자식 수명 동안 고정 | 상한 없음 | `src/daemon/daemon-host-tools.ts`(`hostToolsFor`) |
@@ -118,7 +118,6 @@ Discord ──▶ adapter ──▶ CoreSink(daemon-sink) ──▶ inbound(pend
 | `src/ops/` | 운영 명령: apply·백업·복구·gc·건강 게이트·동결·쿼터 게이트와 한도 회복. 건강 게이트는 하나마다 판정 함수 하나이고 `gates.ts`가 모은다. `key=value` 표지 파일은 `stamp.ts`가 읽는다 (파일: `apply.ts`, `gates.ts`, `freeze.ts`, `quota-gate.ts`, `quota-recovery.ts`, `stamp.ts`) |
 | `src/dashboard/` | 루프백 전용 **읽기 전용** 현황판. 공용 읽기는 `file-tail.ts`(파일 끝), `conversation-page.ts`(대화 쪽 나누기), `session-records.ts`(세션 기록 한 줄), `read-db.ts`(열어 둔 장부)에 있다 (파일: `server.ts`, `snapshot.ts`, `file-tail.ts`, `conversation-page.ts`, `session-records.ts`, `read-db.ts`) |
 | `src/review/`, `src/wiki/` | 개선 후보 장부 접기·실험 장부 보관·`omp sync`의 스킬 파일 보호, 위키 노트 outbox |
-| `src/onboarding/` | 첫 실행 온보딩 상태와 그동안의 쓰기 도구 가드 (파일: `state.ts`, `guard.ts`, `tools.ts`) |
 | `src/brief/` | 모델 턴 없이 만드는 아침 브리핑 (파일: `collect.ts`, `render.ts`) |
 | `src/release/` | 공개로 나가는 변경의 누출 검사 (파일: `leak-check.ts`) |
 | `src/config*.ts` | 설정 읽기·검증·옛 키 거부 (파일: `config.ts`, `config-keys.ts`, `config-schema.ts`, `config-files.ts`) |
@@ -132,7 +131,7 @@ import는 아래 그림의 아래쪽으로만 향한다. 위가 필요하면 공
 진입     main.ts · cli
 배선     daemon
 표면     discord · dashboard
-작업     monitors · dispatch · lanes · review · wiki · ops · onboarding · brief
+작업     monitors · dispatch · lanes · review · wiki · ops · brief
 코어     store · channel · omp · safety · core · turn
 기반     src 바로 아래 파일(config · log · redact · time · atomic-write · attempt) · release
    (dev는 어느 런타임 층도 import하지 않는다)
@@ -155,17 +154,16 @@ import는 아래 그림의 아래쪽으로만 향한다. 위가 필요하면 공
 | `review` | `main` `cli` `daemon` `discord` `dashboard` |
 | `wiki` | `main` `cli` `daemon` `discord` `dashboard` |
 | `ops` | `main` `cli` `daemon` `discord` `dashboard` |
-| `onboarding` | `main` `cli` `daemon` `discord` `dashboard` |
 | `brief` | `main` `cli` `daemon` `discord` `dashboard` |
-| `store` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` |
-| `channel` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` |
-| `omp` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` |
-| `safety` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` |
-| `core` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` |
-| `turn` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` |
-| `(root)` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` `store` `channel` `omp` `safety` `core` `turn` |
-| `release` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` `store` `channel` `omp` `safety` `core` `turn` |
-| `dev` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `onboarding` `brief` `store` `channel` `omp` `safety` `core` `turn` `(root)` `release` |
+| `store` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` |
+| `channel` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` |
+| `omp` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` |
+| `safety` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` |
+| `core` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` |
+| `turn` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` |
+| `(root)` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` `store` `channel` `omp` `safety` `core` `turn` |
+| `release` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` `store` `channel` `omp` `safety` `core` `turn` |
+| `dev` | `main` `cli` `daemon` `discord` `dashboard` `monitors` `dispatch` `lanes` `review` `wiki` `ops` `brief` `store` `channel` `omp` `safety` `core` `turn` `(root)` `release` |
 
 - 같은 검사가 omp 패키지 import(I7)도 막는다.
 - 역참조 기준선 `src/dev/layer-baseline.json`은 비었고 줄어들기만 한다(`layer-baseline`, §8).
@@ -310,10 +308,10 @@ PR이 아래 중 하나를 깨면 기능이 맞아 보여도 받지 않는다. "
 | CLI 콜드 스타트: 도움말(`--help`, `<명령> --help`) / 짧은 명령(`status`) | 0.10초 / 0.31초(2026-12-07) | 0.5초 | 같은 호스트에서 번갈아 9회 | 없음 |
 | `bun run check` 걸리는 시간 | 7초대 | 15초 | `time bun run check` | 없음 |
 | **편하다** | | | | |
-| CLI 최상위 명령 (`cli-commands`) | 27 | 27 | 사용법 출력의 명령 수 | `bun run check` |
+| CLI 최상위 명령 (`cli-commands`) | 26 | 26 | 사용법 출력의 명령 수 | `bun run check` |
 | 채팅 명령 (`chat-commands`) | 13 | 13 | `COMMAND_TEXT`의 키 수 | `bun run check` |
 | 설정 최상위 키 (`config-root-keys`) | 43 | 43 | `src/config-keys.ts`가 선언한 최상위 키 수 | `bun run check` |
-| 호스트 도구 (`host-tools`) | 13 | 13 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
+| 호스트 도구 (`host-tools`) | 12 | 12 | `src`에서 이름이 `jabbu_`로 시작하는 도구 정의 수 | `bun run check` |
 | 건강 게이트 (`health-gates`) | 20 | 21 | `GATE_NAMES`의 원소 수 | `bun run check` |
 | 런타임 의존 패키지 (`runtime-deps`) | 2 | 3 | `package.json`의 `dependencies` 수 | `bun run check` |
 | 설치: 사람이 직접 하는 일 | 3가지 | 3가지 | README 빠른 시작 | 없음(리뷰) |

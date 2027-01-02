@@ -1,0 +1,1 @@
+- 첫 실행 온보딩 대화(`jabbu_onboarding` 도구, `jabbu-pocket onboarding` 명령, 진행 중 쓰기 도구 차단)를 없앴습니다. 새 설치도 바로 평소처럼 대화합니다.

@@ -871,7 +871,7 @@ describe("spawn-prompt", () => {
 	/** sha256 of every `floorsScenarios()` text (machine paths masked): "both" must reproduce them byte for byte. The background-resume line no longer names the thread (and now arms a follow-up), so the hashes of the scenarios holding it changed three times (last: it names the thread it blocks and the per-step notify). A DM (no thread to mark) gets the inject without `followup arm`, so the four DM scenarios changed again. Floors 6 (attachment scope: don't list past turns or disk files as current attachments) and the tightened floors 7 (UP-02) changed every scenario that renders the hard floors. I25 moved the zone offset out of the static monitor line into the dynamic block, so the three DM scenarios that render that line changed (with and without a zone). The worker floor's "착지는 오너와 jabbu가 한다" now says 반영, so the worker hash changed. The subagent action floor (no unauthorized merge·deploy·delete·spend, `SUBAGENT_ACTION_FLOOR`) replaced the worker's narrower push·merge line and joined the host-tools-less floors, so `worker`, `noOrigin` and `dmNoHostTools` changed. The prompt-diet P2 pass shortened the static footer (approval floor 7, the ask/decision lines, the card line, the monitor·thread-lookup·wait lines, and the daemon line), so every scenario changed again; the ko-only lines and the Korean halves of the bilingual ones carried the cut. Removing the worker-delegation intake line changed the two scenarios that rendered it (dmAskable, threadPeerTouched). Renaming the card skeleton root key from `c` to `card` changed the six scenarios that render the card line (dmAskable, dmForbidden, dmNoHostTools, dmNoZone, threadPeerTouched, threadNoLane). A 12-21 headroom trim shortened wording on the ask, decision, card, thread-lookup, monitor, wait, approval, upload, daemon and plain-resume lines, so every scenario rendering those changed. The upload line now asks for a PNG (HTML as the fallback) instead of mermaid/SVG/HTML, so the scenarios holding it changed. The monitor line now asks to send completed results as soon as ready without waiting for estimates or "by" deadlines unless the owner specified a time or condition, so the three DM scenarios holding it (dmAskable, dmForbidden, dmNoZone) changed. The resume line's CLI call gained `--config=/dev/null`, so the scenarios holding it changed. */
 	const BOTH_GOLDEN: Record<string, string> = {
 		noOrigin: "1f1b10d99fe0e83fb488ad5bf50d60314fe1b9453c4f3c41ff976d1193e9784a",
-		dmAskable: "bfa4fd886acc98d82676fb2d83f54ff8361c7dc86ea2b34f72f3b735022bef29",
+		dmAskable: "19580cd427109e65affcc7db927ed064934cbf5d2099a0482c0ebf1048cf9942",
 		dmForbidden: "0e6efad4e98b18f6ec2508b1baf6ede3e2062aad6df7b7ed5057a7ed7f3b8740",
 		dmNoHostTools: "a897e14249b983941add1f0a24d0355463b37284f927277b1d8833a8445a2b68",
 		dmNoZone: "15fda12465a531c8828ad0e41b446d479f746fbf6d744b4d89feb881ac1a9e74",
@@ -913,11 +913,7 @@ describe("spawn-prompt", () => {
 			const both = floorsScenarios("both");
 			const ko = floorsScenarios("ko");
 			for (const [name, text] of Object.entries(ko)) {
-				// ONBOARDING-LINE is the fixture's opaque dynamic line, not floors text.
-				expect(
-					englishSentences(text).filter((sentence) => sentence !== "ONBOARDING-LINE"),
-					name,
-				).toEqual([]);
+				expect(englishSentences(text), name).toEqual([]);
 			}
 			expect((ko.dmAskable as string).length).toBeLessThanOrEqual((both.dmAskable as string).length * 0.75);
 			const koSpawn = spawn({ sessionDir: sessionDir(4), promptLanguage: "ko" });
@@ -1311,7 +1307,7 @@ describe("persona-prompt", () => {
 			const soulAt = prompt.indexOf("[정체성(soul)]");
 			const ownerAt = prompt.indexOf("[오너 관찰지]");
 			const soulBody = prompt.slice(prompt.indexOf("\n", soulAt) + 1, ownerAt);
-			// A DM with no peer and no onboarding has no dynamic section, so the owner notes run to the end.
+			// A DM with no peer has no dynamic section, so the owner notes run to the end.
 			const dynamicAt = prompt.indexOf(FLOORS_DYNAMIC_HEADING);
 			const ownerBody = prompt.slice(prompt.indexOf("\n", ownerAt) + 1, dynamicAt === -1 ? undefined : dynamicAt);
 			expect(soulBody.trim()).toBe("가".repeat(10_000));

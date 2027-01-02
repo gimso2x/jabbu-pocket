@@ -29,7 +29,7 @@ import {
 export { USAGE } from "./usage";
 
 /**
- * Commands that did not answer `<cmd> --help` themselves, mapped to their usage lines. `init`, `apply`, `onboarding`,
+ * Commands that did not answer `<cmd> --help` themselves, mapped to their usage lines. `init`, `apply`,
  * `check-backup-migrates` and `lanes` read their own `--help`, so they are not listed.
  */
 const COMMAND_USAGE: Readonly<Record<string, string>> = {

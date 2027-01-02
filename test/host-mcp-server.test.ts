@@ -374,22 +374,16 @@ describe("host-tools-scope", () => {
 	const names = (originKey: string): string[] => daemon.hostToolsFor(originKey).map((tool) => tool.name);
 
 	describe("host tool scope by origin kind", () => {
-		test("the owner DM gets the monitors, the work start, the board and onboarding", () => {
-			expect(sorted(names(DM_ORIGIN))).toEqual(
-				sorted([...CHAT_BASE, ...MONITORS, "jabbu_work_start", ...BOARD, "jabbu_onboarding"]),
-			);
+		test("the owner DM gets the monitors, the work start and the board", () => {
+			expect(sorted(names(DM_ORIGIN))).toEqual(sorted([...CHAT_BASE, ...MONITORS, "jabbu_work_start", ...BOARD]));
 		});
 
 		test("a server channel body keeps work start, upload, approval and the board, and gets no monitor tools", () => {
-			expect(sorted(names(CHANNEL_ORIGIN))).toEqual(
-				sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD, "jabbu_onboarding"]),
-			);
+			expect(sorted(names(CHANNEL_ORIGIN))).toEqual(sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD]));
 		});
 
 		test("a thread keeps the same chat tools as its channel, and gets no monitor tools", () => {
-			expect(sorted(names(THREAD_ORIGIN))).toEqual(
-				sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD, "jabbu_onboarding"]),
-			);
+			expect(sorted(names(THREAD_ORIGIN))).toEqual(sorted([...CHAT_BASE, "jabbu_work_start", ...BOARD]));
 		});
 
 		test("a lane gets its own tools and the board, never work start or monitor tools", () => {
@@ -434,8 +428,8 @@ describe("host-tools-scope", () => {
 				lanes: undefined,
 			} as unknown as DaemonContext;
 			const toolsOf = (originKey: string) => hostToolsFor(ctx, originKey).map((tool) => tool.name);
-			expect(sorted(toolsOf(CHANNEL_ORIGIN))).toEqual(sorted([...CHAT_BASE, "jabbu_onboarding"]));
-			expect(sorted(toolsOf(DM_ORIGIN))).toEqual(sorted([...CHAT_BASE, ...MONITORS, "jabbu_onboarding"]));
+			expect(sorted(toolsOf(CHANNEL_ORIGIN))).toEqual(sorted([...CHAT_BASE]));
+			expect(sorted(toolsOf(DM_ORIGIN))).toEqual(sorted([...CHAT_BASE, ...MONITORS]));
 		});
 	});
 });

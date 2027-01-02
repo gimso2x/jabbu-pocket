@@ -61,7 +61,6 @@ import { createLaneManager } from "./daemon-lanes";
 import { DaemonMediaSweep } from "./daemon-media-sweep";
 import type * as DaemonMorningBriefModule from "./daemon-morning-brief";
 import { type NotifyRequest, recordReportNotice, sweepFollowups } from "./daemon-notify";
-import { seedEstablishedOnboarding } from "./daemon-onboarding";
 import { DaemonOrphanSweep } from "./daemon-orphan-sweep";
 import { ingestOwnerText } from "./daemon-owner-ingest";
 import { escalateTurnFailures, notifyProviderLimit, notifyStall, postOwnerText } from "./daemon-owner-post";
@@ -351,7 +350,6 @@ export class Daemon {
 		store.setAlertChannel({ discord: config.channels.discord?.alertChannelId });
 		this.#store = store;
 		this.#heartbeat.slo = tryCreateSloRecorder(config.homeDir, this.#clock.now(), log);
-		seedEstablishedOnboarding(store, log);
 		// The wiki result notes; `config.wikiNotes` is read on every use, so a reload turns them on or off.
 		let wikiNotesValue: WikiNotes | undefined;
 		const wikiNotes = new Proxy({} as WikiNotes, {

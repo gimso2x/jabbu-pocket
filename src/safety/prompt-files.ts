@@ -40,7 +40,7 @@ export interface PersonaFiles {
 
 const MONITOR_PRECEDENCE = " 모니터 지시가 정한 답 형식(NO_REPORT·[SILENT] 등)이 이 지침보다 우선합니다.";
 /** Most leading blank bytes `readInjectedText` skips before the text it returns (a whole-blank file is not read to its end). */
-export const INJECTED_MAX_LEADING_BLANKS = 1 << 20;
+const INJECTED_MAX_LEADING_BLANKS = 1 << 20;
 /** Bytes one `readSync` of an injected file asks for. */
 const INJECTED_READ_CHUNK = 64 * 1024;
 

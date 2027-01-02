@@ -46,7 +46,6 @@ import {
 	DETAIL_SECTIONS,
 } from "./choice-types";
 import { type AnyAsk, byKind, type CardRef, cardRefs, KINDS, OpenAsk, targetOf, threadRefOf } from "./open-ask";
-import { OwnerClicks } from "./owner-clicks";
 
 export {
 	APPROVAL_ACTION_PREFIX,
@@ -252,8 +251,6 @@ export class ApprovalBroker {
 	#cutEpoch = 0;
 	/** Cards whose expiry rewrite failed: retried on later sweeps, so a transient outage cannot leave a live-buttoned card behind. */
 	readonly #failedExpiry = new Set<{ ref: CardRef; message: OutboundMessage; attempts: number }>();
-	/** The `ask` labels the owner confirmed, the evidence the onboarding tool takes. */
-	readonly ownerClicks = new OwnerClicks(() => this.#clock.now());
 	#escalation: EscalationChannels = {};
 
 	constructor(options: ApprovalBrokerOptions) {

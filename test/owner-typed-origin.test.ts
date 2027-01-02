@@ -3,9 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { isRecalledAutoReport } from "../src/core/recall-demote";
 import { ownerOriginBlock } from "../src/lanes/owner-origin";
-import { createLogger } from "../src/log";
 import "../src/monitors/store-ledgers";
-import { buildOnboardingTool } from "../src/onboarding/tools";
 import { redact } from "../src/redact";
 import { openStore, type Store } from "../src/store/db";
 import { trackedTempDir } from "./helpers/tracked-temp-dir";
@@ -86,28 +84,6 @@ describe("the lane's owner-origin block", () => {
 	test("keeps an owner message whose id only resembles the core prefixes", () => {
 		says("그대로 인용", { platformMessageId: "LANE:x" });
 		expect(ownerOriginBlock(ORIGIN, store)).toContain("그대로 인용");
-	});
-});
-
-describe("onboarding evidence", () => {
-	const tool = () =>
-		buildOnboardingTool({
-			originKey: ORIGIN,
-			store,
-			notesPath: join(dir, "owner.md"),
-			timezone: "Asia/Seoul",
-			now: () => now,
-			log: createLogger({ sink: () => {}, clock: { now: () => now }, redact }),
-		});
-	const call = (params: Record<string, unknown>) => tool().execute(params, { signal: new AbortController().signal });
-	const consent = () => call({ op: "consent", reply: "yes", message: "네" });
-
-	test.each(NOT_TYPED)("refuses %s as the owner's words and takes the owner's own", async (_label, row) => {
-		await call({ op: "start" });
-		says("네", row);
-		await expect(consent()).rejects.toThrow("오너가 실제로 보낸 글");
-		says("네", { platformMessageId: "m2" });
-		await consent();
 	});
 });
 

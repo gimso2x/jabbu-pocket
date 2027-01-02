@@ -92,10 +92,6 @@ export const RELOAD_USAGE = `  reload                         running daemon re-
                                  startup-bound fields are listed as restart_required; an invalid file changes nothing
 `;
 
-export const ONBOARDING_USAGE = `  onboarding [--reset]           show the first-run onboarding state; --reset makes the next conversation a first run again
-                                 (also repairs an unreadable state)
-`;
-
 export const DRAIN_USAGE = `  drain [--wait [--timeout <min>]] | --cancel
                                  hold new turns/monitor fires for a restart (inbound stays pending); --wait exits 0 once
                                  no turn, host tool or approval is left, or cancels the drain and exits 1 at the
@@ -231,4 +227,4 @@ export const DASHBOARD_USAGE = `  dashboard [--port <n>] [--bind 127.0.0.1|::1]
 `;
 
 export const USAGE = `usage: jabbu-pocket <command> [--version]
-${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${ONBOARDING_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${DASHBOARD_USAGE}`;
+${INIT_USAGE}${UNITS_USAGE}${UPLOAD_USAGE}${DAEMON_USAGE}${STATUS_USAGE}${DOCTOR_USAGE}${GC_USAGE}${BACKUP_USAGE}${FREEZE_USAGE}${UNFREEZE_USAGE}${GATES_USAGE}${INJECT_USAGE}${NOTIFY_USAGE}${FOLLOWUP_USAGE}${RELOAD_USAGE}${DRAIN_USAGE}${DELIVERIES_USAGE}${APPLY_USAGE}${UPDATE_USAGE}${OMP_USAGE}${QUOTA_USAGE}${RESTORE_USAGE}${CHECK_BACKUP_MIGRATES_USAGE}${MONITORS_USAGE}${LANES_USAGE}${DASHBOARD_USAGE}`;

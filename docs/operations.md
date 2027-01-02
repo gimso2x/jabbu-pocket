@@ -46,7 +46,6 @@ bun src/main.ts deliveries resend <id>  # 안 왔으면: 지금 다시 큐에 �
 bun src/main.ts lanes watch|attach|agents …   # 작업 레인 세션 지켜보기·넘겨받기·하위 에이전트 보기
 bun src/main.ts monitors …        # 모니터
 bun src/main.ts omp trial|status|sync  # 봇 전용 omp 시험·상태·프로필 동기화
-bun src/main.ts onboarding [--reset]   # 첫 실행 온보딩 상태 조회·초기화
 bun src/main.ts dashboard [--port N] [--bind 127.0.0.1|::1]   # 읽기 전용 현황판(루프백 HTTP)
 journalctl --user -u jabbu -f
 ```

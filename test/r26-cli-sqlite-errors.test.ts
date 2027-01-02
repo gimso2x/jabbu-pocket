@@ -35,13 +35,6 @@ describe("r26-cli-f7", () => {
 	afterEach(() => home.remove());
 
 	describe("r26 F7: a corrupt jabbu.db", () => {
-		test("onboarding names the file instead of a raw SQLiteError", async () => {
-			const run = await runMain(home.dir, ["onboarding"]);
-			expect(run.code, run.stderr).toBe(1);
-			expect(run.stderr).toBe("onboarding: jabbu.db cannot be opened: file is not a database\n");
-			expect(run.stderr).not.toContain("SQLiteError");
-		});
-
 		test("lanes watch names the file instead of a raw SQLiteError", async () => {
 			const run = await runMain(home.dir, ["lanes", "watch", "foo"]);
 			expect(run.code, run.stderr).toBe(1);

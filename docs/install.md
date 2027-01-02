@@ -160,7 +160,7 @@ chmod 600 ~/.jabbu/secrets/*
 
 #### `promptLanguage`
 
-`"both"`(기본)는 문장마다 한국어 뒤에 영어를 붙이고, `"ko"`는 한국어만(바닥글이 35% 이상 짧아져 캐시 읽기 비용이 줄어듦), `"en"`은 영어만 보냅니다. 그 밖의 값은 `config_invalid field=promptLanguage`. 페르소나·soul·owner 파일과 온보딩 줄은 무관합니다. 재시작해야 하고, 이미 고정된 대화의 바닥글(`pinned-owner-docs.txt`)은 캐시가 식거나 `!new`로 새 epoch를 열 때 바뀝니다.
+`"both"`(기본)는 문장마다 한국어 뒤에 영어를 붙이고, `"ko"`는 한국어만(바닥글이 35% 이상 짧아져 캐시 읽기 비용이 줄어듦), `"en"`은 영어만 보냅니다. 그 밖의 값은 `config_invalid field=promptLanguage`. 페르소나·soul·owner 파일은 무관합니다. 재시작해야 하고, 이미 고정된 대화의 바닥글(`pinned-owner-docs.txt`)은 캐시가 식거나 `!new`로 새 epoch를 열 때 바뀝니다.
 
 #### `agyAccounts`
 

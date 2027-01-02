@@ -69,7 +69,6 @@ const COMMANDS: Record<string, Run> = {
 	notify: async (args, homeDir) => (await import("./notify")).notifyCommand(args, homeDir),
 	followup: async (args, homeDir) => (await import("./notify")).followupCommand(args, homeDir),
 	upload: async (args, homeDir) => (await import("./upload")).uploadCommand(args, homeDir),
-	onboarding: async (args, homeDir) => (await import("./onboarding")).onboardingCommand(args, homeDir),
 	drain: async (args, homeDir) => (await import("./drain")).drainCommand(args, homeDir),
 	deliveries: async (args, homeDir) => (await import("./deliveries")).deliveriesCommand(args, homeDir),
 	apply: async (args, homeDir, env) => (await import("./apply")).applyCommand(args, homeDir, env),

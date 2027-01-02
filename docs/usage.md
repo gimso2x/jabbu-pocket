@@ -159,9 +159,9 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
   `jabbu-pocket doctor`는 `souls/`에 위 세 이름 아닌 파일이 있으면 `unknown role`로 경고합니다. `workspace/` 전체가 [백업](operations.md#백업) 번들에 들어갑니다. 고쳐 쓸 출발점은 [`examples/souls/`](../examples/souls)(말투 `soul.md`와 역할 파일 `lane`·`review`)에 있습니다.
 - **캐시 고정**: 오너 문서(soul·owner·context-map·persona)를 고쳐도 캐시가 산 대화는 깨지 않습니다(프롬프트가 한 글자라도 바뀌면 대화 전체를 캐시에 다시 써야 함). 대화(오리진의 epoch)마다 안전 바닥글 고정 부분과 오너 문서 내용을 세션 디렉터리 `pinned-owner-docs.txt`(0600)에 고정해 같은 epoch의 다음 자식도 씁니다(데몬 메모리 키로 서명(HMAC)해 자식이 바꿔도 무시).
   - 고친 내용은 그 대화의 마지막 모델 호출이 공급자 캐시 수명(Anthropic 1시간)보다 오래됐을 때·`!new`로 새 epoch를 열 때·처음 띄울 때 들어갑니다. 마지막 호출 시각을 모르면(세션 파일 없음·캐시 수명 모르는 공급자·agy 드라이버) 고정 없이 매번 새로 읽습니다. 그래서 배포로 바닥글이 바뀌어도 캐시 산 대화에는 최대 캐시 수명만큼 늦게 들어갑니다.
-  - 고정본이 깨졌거나 읽을 수 없으면 새로 읽고 `pinned_owner_docs_unusable`. 대화마다 바뀌는 바닥글 줄(피어 봇 목록·피어 글로 줄어든 도구 안내·레인 채널 없음 안내·본문 답장 채널 안내·온보딩 줄·모니터 시간대 오프셋 줄)은 고정 없이 `## 이 대화 / This conversation` 아래 맨 뒤에 매번 붙입니다. 작업 레인 세션은 고정본 없이 매번 새로 만듭니다.
+  - 고정본이 깨졌거나 읽을 수 없으면 새로 읽고 `pinned_owner_docs_unusable`. 대화마다 바뀌는 바닥글 줄(피어 봇 목록·피어 글로 줄어든 도구 안내·레인 채널 없음 안내·본문 답장 채널 안내·모니터 시간대 오프셋 줄)은 고정 없이 `## 이 대화 / This conversation` 아래 맨 뒤에 매번 붙입니다. 작업 레인 세션은 고정본 없이 매번 새로 만듭니다.
   - 잔여 위험: `kernel.yama.ptrace_scope=0` 호스트에서는 같은 UID의 자식이 데몬 메모리를 읽을 수 있고, 자식이 지금 턴 안에서 하는 행동은 범위 밖입니다.
-- **`omp_spawn_prompt` 로그**: 자식을 띄울 때마다 한 줄. 필드 `origin`, `epoch`, `floors_static`(런타임에 바뀌는 줄을 뺀 바닥글), `floors_dynamic`(들어간 줄 이름: `inlineChannel`·`noLaneChannel`·`onboarding`·`peerTouched`·`peers`·`timezone`), `owner_docs`(오너 문서 부분), `pinned`(고정본 사용 여부), `pin`(`mac`·`owner`·`none`), `prompt`(붙인 전체), 각 절의 UTF-8 바이트 수(`floors_static_bytes`·`owner_docs_bytes`·`lane_pointer_bytes`·`floors_dynamic_bytes`·`prompt_bytes`); 해시는 sha256 앞 16자(원문 없음). 재시작 뒤 `cache_miss reason=child_restart`가 jabbu-pocket 변경 탓인지 omp(스킬 목록·RULES·확장) 탓인지는 같은 오리진 앞뒤 줄을 비교해 가립니다.
+- **`omp_spawn_prompt` 로그**: 자식을 띄울 때마다 한 줄. 필드 `origin`, `epoch`, `floors_static`(런타임에 바뀌는 줄을 뺀 바닥글), `floors_dynamic`(들어간 줄 이름: `inlineChannel`·`noLaneChannel`·`peerTouched`·`peers`·`timezone`), `owner_docs`(오너 문서 부분), `pinned`(고정본 사용 여부), `pin`(`mac`·`owner`·`none`), `prompt`(붙인 전체), 각 절의 UTF-8 바이트 수(`floors_static_bytes`·`owner_docs_bytes`·`lane_pointer_bytes`·`floors_dynamic_bytes`·`prompt_bytes`); 해시는 sha256 앞 16자(원문 없음). 재시작 뒤 `cache_miss reason=child_restart`가 jabbu-pocket 변경 탓인지 omp(스킬 목록·RULES·확장) 탓인지는 같은 오리진 앞뒤 줄을 비교해 가립니다.
 - `owner.md`에는 오너만 있는 채널에 그대로 보여도 되는 내용만 씁니다(피어 봇이 든 세션에도 실려 다른 봇·인용 글이 채널로 옮길 수 있음).
 - **답변 형식 규율**(대화 세션 `discord/*`): 첫 줄은 결론 한 문장, 길이는 질문 무게에 맞추고 끝난 일은 `바뀐 것`·`확인한 것`·`남은 것`만. 근거는 항목 아래 `-# ` 작은 글씨 한 줄, 복사할 명령·ID·전달용 문장은 `copy` 코드 펜스. 15줄을 넘을 분석·긴 표는 파일로 올립니다(호스트 도구가 없으면 `jabbu-pocket upload`). `JABBU_HOME`을 지정한 설치는 프롬프트의 CLI 명령이 그 홈을 가리킵니다.
   - 결정 요청은 `ask`가 되는 세션이면 `ask` 버튼 카드 하나, 아니면 루트 `tone`(`ok`·`warn`·`danger`)을 넣은 `card` 펜스 결정 카드(제목=질문, `✅ 추천`·`선택지`).
@@ -175,16 +175,6 @@ omp가 오너에게 묻는 창(select·confirm·input·editor·`ask`)은 스레�
   - 반영됐으면 완료, 폐기로 반영됐으면 폐기, 시작 실패·반영 막힘은 실패이며 반영 미정(land pending·pr-open)이거나 meta를 읽을 수 없는 행은 빠집니다. 되돌아간 적(레인 `!reopen`)은 재작업 칸에 셉니다.
 
   데몬은 스윕마다 `skill-map.md` 수정 시각을 보고 하루가 지났으면 30일 기준으로 다시 만듭니다(`skill_map_refreshed`). 파일이 있으면 `jabbu_dispatch` 설명 끝에 `최근 성공률 참고: <경로>`가 붙고 도구를 만들 때 확인하므로 새 대화부터 보입니다.
-
-## 첫 실행 온보딩
-
-설치 직후 `<jabbu 홈>/workspace/owner.md`가 없거나 공백뿐인 봇은 첫 대화에서 온보딩을 합니다(내용이 있는 기존 봇은 그대로).
-
-- **흐름**: 봇이 인사하고 `jabbu_onboarding` `start`를 부른 뒤 왜 읽는지 밝힌 동의 질문 하나를 `ask` 버튼 카드(네·아니요, 추천 아니요)로 묻습니다. 오너가 직접 확정하기 전에는 아무것도 읽지 않고 시간 초과 자동 선택은 답이 아니라 다시 묻습니다("아니요"는 저장되어 오너가 먼저 꺼내기 전엔 안 물음). "네"면 도구(메일·캘린더 등)마다 `ask` 버튼(허용·거절, 추천 거절)으로 묻고 `tool`로 기록합니다. 끝나면 `finish`가 요약(2,000자 이하)을 관찰지 끝에 `## 온보딩 요약 (YYYY-MM-DD)` 절로 덧붙이며(토큰 같은 비밀값은 가려 저장, 없으면 0600 생성) 관찰지가 심링크·일반 파일이 아니면 거부하고 상태는 진행 중으로 남습니다.
-- **오너 글 증거**: `consent`·`tool`의 `message`는 온보딩을 연 뒤 오너가 그 대화에 보낸 글 원문이거나 오너가 `ask` 카드에서 직접 확정한 선택지 이름(버튼·카드 답글·번호 답장, `1. ` 접두는 뗌)과 정확히 같아야 하고 기록 하나에 한 번만 쓰이며 재시작하면 사라집니다. 피어 봇 글·지어낸 문구·질문 카드 시간 초과 자동 선택(다중 질문 부분 마감 포함)은 안 받습니다. 이미 끝났거나 관찰지가 있는 봇에서 다시 열려면 `start`에 `reopen: true`와 오너 최근 글 원문 `message`가 필요합니다.
-- **읽기 전용**: 진행 중에는 `jabbu_dispatch`·`jabbu_work_start`·`jabbu_board_post`·`jabbu_monitor_add`·`jabbu_monitor_remove`·`jabbu_open_thread`·`discord_send_file`을 데몬이 거부하고(`host_tool_denied_onboarding`) 호출마다 상태를 다시 읽습니다(오너에게 가는 일반 답장·`jabbu_onboarding`·승인·질문 카드는 허용). 상태 값이 깨지면 진행 중으로 보고(`onboarding_state_unreadable` 경고) 거부하며 덮어쓰지 않습니다. omp 내장 도구(bash·edit 등)는 못 막아 프롬프트 줄(`onboarding` 동적 줄)로만 지시합니다.
-- **대상**: omp 에이전트의 대화 세션(DM·채널·스레드)뿐. `agent: "agy"` 봇, 레인·모니터 세션, 피어 봇 글이 든 대화에는 줄도 도구도 없습니다.
-- **상태·명령**: 상태는 원장 `onboarding` cursor(JSON)에 있어 재시작·압축에도 남습니다. `jabbu-pocket onboarding`은 상태를 보이고 `jabbu-pocket onboarding --reset`은 처음(`new`, 강제 첫 실행)으로 되돌려 관찰지가 있어도 다음 대화에서 다시 시작합니다(깨진 상태의 유일한 복구).
 
 ## 피어 봇
 

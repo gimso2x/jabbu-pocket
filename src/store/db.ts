@@ -658,11 +658,6 @@ export class Store {
 		return tally(this.db.query(INBOUND_COUNT_SQL).all());
 	}
 
-	/** Owner rows only (no peer-bot or injected rows): the upgrade seed's "has this home talked" check. */
-	countOwnerInbound(): number {
-		return this.inbound.count({ peerUserId: null, injected: false });
-	}
-
 	listInboundOriginsWithEpoch(): Array<{ originKey: string; epoch: number }> {
 		return listInboundOriginsWithEpoch(this.db);
 	}
