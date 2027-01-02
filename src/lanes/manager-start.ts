@@ -20,7 +20,6 @@ import {
 import { chatText, unmention } from "./chat-text";
 import { laneChecksOf } from "./checker";
 import type { LaneCore } from "./core";
-import { planLocations } from "./declared";
 import { oneLine, worktreePathOf } from "./docs";
 import { neverRejects, removalRefusal } from "./land";
 import { archiveLaneProgress, preserveLaneArtifacts } from "./lane-artifacts";
@@ -33,6 +32,7 @@ import type { LaneStartInput } from "./manager-reservations";
 import { pauseButton, slugify, splitModelThinking } from "./manager-text";
 import { archiveThreadOf, postInThread } from "./manager-thread-io";
 import { ownerOriginBlock } from "./owner-origin";
+import { planLocations } from "./plan-locations";
 import { defaultPrTools, resolveExternalPr } from "./pr";
 import { supersedeLaneReservations } from "./reservation-supersede";
 import { applyRiskFloor } from "./risk-floor";

@@ -8,10 +8,10 @@ import type { DaemonContext } from "../src/daemon/daemon-context";
 import { DaemonQuotaGate } from "../src/daemon/daemon-quota";
 import { DiscordChannel } from "../src/discord/channel";
 import { secretsCwdProblem } from "../src/dispatch/secrets-cwd";
-import { guardCode } from "../src/lanes/guard-code";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
 import { LaneManager } from "../src/lanes/manager";
 import { LaneInputError } from "../src/lanes/manager-constants";
+import { slugify } from "../src/lanes/manager-text";
 import { testRegexBounded } from "../src/lanes/signal-eval";
 import {
 	checkSignalsOf,
@@ -77,19 +77,6 @@ function commitFile(cwd: string, file: string, content: string, message: string)
 /** A Discord channel registry over `transport` for the test owner. */
 const ownerChannels = (transport: FakeDiscordTransport) =>
 	registryOf(new DiscordChannel(transport, { ownerUserId: OWNER }));
-
-test("#39: guardCode handles deep unclosed templates linearly without stack overflow", () => {
-	const nasty = "`${".repeat(10_000);
-	const t0 = cpuNow();
-	const actual = guardCode(nasty);
-	expect(cpuNow() - t0).toBeLessThan(200);
-	expect(actual).toBe(nasty);
-	const dollar = "$";
-	const interp = (expr: string) => `${dollar}{${expr}}`;
-	expect(guardCode(`const a = \`${interp("user.name")}\`; // keep`)).toBe('const a = "";');
-	const nested = `const b = \`${interp("fn(`inner`)")}\`;`;
-	expect(guardCode(nested)).toBe(nested);
-});
 
 test("#41: checkSignalsOf and withoutCheckTail stay linear on repeated [check: inputs", () => {
 	const repeatedOpen = "[check: ".repeat(10_000);
@@ -437,4 +424,9 @@ describe("qa-aa 27: trigger regex", () => {
 		});
 		expect(parseLaneTrigger("작업:\u00a0제목 @/r")?.title).toBe("제목");
 	});
+});
+
+test("a secret in a title is masked before the lane name is made from it", () => {
+	const { title } = normalizeLaneTitle("배포 키 xoxb-TEST-0 교체");
+	expect(slugify(title)).toBe("배포-키-redacted-교체");
 });

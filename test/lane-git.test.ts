@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createBasedWorktree } from "../src/lanes/base-ref";
 import { liveCheckoutRefusal } from "../src/lanes/hidden-changes";
+import { GitOutputCapError, gitRunner } from "../src/lanes/verify";
+import { commitIn, git, makeRepo } from "./helpers/git-fixtures";
+import { useTempDirs } from "./helpers/tracked-temp-dir";
 
 const SHA = "c".repeat(40);
 
@@ -260,5 +266,60 @@ describe("liveCheckoutRefusal", () => {
 		expect(
 			await liveCheckoutRefusal(gitFor("/tmp/live-repo", "ignore", { head: "unreadable" }), "/repo", "main"),
 		).toContain("비베어");
+	});
+});
+
+describe("gitRunner ends a call at its limits", () => {
+	const tempDir = useTempDirs();
+	const repos: string[] = [];
+
+	/**
+	 * Resolves with "settled"/"rejected", or "hung" when `promise` is still pending after `ms`. Real time on purpose: the
+	 * bound is the acceptance itself (real git and its external program in their own process group), and a hang must
+	 * fail the test instead of stalling it; nothing waits on it when the awaited signal comes first.
+	 */
+	const within = async (promise: Promise<unknown>, ms: number): Promise<string> => {
+		const deadline = Promise.withResolvers<string>();
+		const timer = setTimeout(() => deadline.resolve("hung"), ms);
+		try {
+			return await Promise.race([
+				promise.then(
+					() => "settled",
+					() => "rejected",
+				),
+				deadline.promise,
+			]);
+		} finally {
+			clearTimeout(timer);
+		}
+	};
+
+	test("its timeout ends the whole process group, a grandchild holding the pipe included (qa-d M-3)", async () => {
+		const root = tempDir("jabbu-extdiff-");
+		const repo = makeRepo(repos);
+		commitIn(repo, "f.txt");
+		const held = join(root, "held");
+		const ext = join(root, "ext.sh");
+		writeFileSync(ext, `#!/bin/sh\nexec 3>'${held}'\nexec sleep 120\n`);
+		chmodSync(ext, 0o755);
+		git(repo, "config", "diff.external", ext);
+		execFileSync("mkfifo", [held]);
+		// `cat` sees end of file only when the last writer (the external program) is gone.
+		const reader = Bun.spawn(["cat", held], { stdout: "ignore", stderr: "ignore" });
+		try {
+			expect(await within(gitRunner(1_000)(["-C", repo, "diff", "HEAD~1", "HEAD"]), 3_000)).toBe("rejected");
+			expect(await within(reader.exited, 3_000)).toBe("settled");
+		} finally {
+			reader.kill("SIGKILL");
+		}
+	});
+
+	test("stderr is capped like stdout: a clone's progress rejects with GitOutputCapError", async () => {
+		// Clone progress goes to stderr while stdout stays empty, so only the stderr cap can trip.
+		// `--no-local` forces the transport path: a plain local clone hardlinks and stays quiet.
+		const dst = join(tempDir("jabbu-stderrcap-"), "dst");
+		await expect(
+			gitRunner(10_000, 100)(["clone", "--progress", "--no-local", makeRepo(repos), dst]),
+		).rejects.toBeInstanceOf(GitOutputCapError);
 	});
 });

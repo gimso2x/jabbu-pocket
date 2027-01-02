@@ -15,7 +15,6 @@ export const WINDOWS_SMOKE_TESTS = [
 	"test/discord-code-spans.test.ts",
 	"test/discord-format.test.ts",
 	"test/failure-kind.test.ts",
-	"test/guard-code.test.ts",
 	"test/monitor-cron.test.ts",
 	"test/normalize.test.ts",
 	"test/opref.test.ts",

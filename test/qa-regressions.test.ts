@@ -11,7 +11,6 @@ import { readSessionConversation } from "../src/dashboard/thread-conversation";
 import { readTurnTrace } from "../src/dashboard/trace";
 import { parseOmp } from "../src/dashboard/usage-limits";
 import { realProcessRunner } from "../src/dispatch/omp";
-import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { parseSignal, runSignal, SignalSyntaxError } from "../src/lanes/signals";
 import type { GitRunner } from "../src/lanes/verify";
 import { resolveLaneRepo } from "../src/lanes/worktree";
@@ -338,36 +337,6 @@ describe("qa50b-lane-m", () => {
 		const found = await resolveLaneRepo(top, git);
 		expect(found.ok).toBe(false);
 		expect(found.ok === false && found.problem).toContain("서브모듈");
-	});
-
-	test("guard.ts → guard.ts.bak dropping a throw line is a guard deletion", () => {
-		const diff = [
-			"diff --git a/src/guard.ts b/src/guard.ts.bak",
-			"similarity index 80%",
-			"rename from src/guard.ts",
-			"rename to src/guard.ts.bak",
-			"--- a/src/guard.ts",
-			"+++ b/src/guard.ts.bak",
-			"@@ -2 +1,0 @@",
-			'-\tif (!allowed) throw new Error("permission denied");',
-			"",
-		].join("\n");
-		const refusals = classifyLaneCompletion({ summary: "", diff });
-		expect(refusals.map((r) => r.category)).toContain("guard_deletion_without_adversarial_regression");
-	});
-
-	test("lines added to the non-code new name are still exempt", () => {
-		const diff = [
-			"diff --git a/notes.ts b/notes.md",
-			"rename from notes.ts",
-			"rename to notes.md",
-			"--- a/notes.ts",
-			"+++ b/notes.md",
-			"@@ -1,0 +2 @@",
-			"+TODO: write more",
-			"",
-		].join("\n");
-		expect(classifyLaneCompletion({ summary: "", diff })).toEqual([]);
 	});
 
 	test("__proto__ and constructor are missing fields, a real field still matches", async () => {

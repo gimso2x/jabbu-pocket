@@ -1827,7 +1827,7 @@ export class OriginMailbox {
 				// The owner's `!stop`: its answer (the `stop:` op) is the one message — no notice, no failure count.
 				log.info("owner_stop_settled", { origin: originKey, opRef: turn.opRef });
 			} else if (final.error === "lane_paused") {
-				// A hold (the owner's, or the code's after an unanswered integrity card), not a failure: no notice, no failure count — one short line in the thread.
+				// The owner's hold, not a failure: no notice, no failure count — one short line in the thread.
 				store.recordAnswer({
 					...base,
 					parts: ["⏸ 이 턴은 일시정지로 멈췄습니다. 재개는 오너만 합니다."],

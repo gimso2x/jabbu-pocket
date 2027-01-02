@@ -16,7 +16,6 @@ export const GATE_PATHS = [
 	"src/lanes/gate-slot.ts",
 	"src/lanes/land.ts",
 	"src/lanes/verify.ts",
-	"src/lanes/integrity.ts",
 	"src/lanes/runtime.ts",
 	"src/lanes/checker.ts",
 	"src/lanes/signals.ts",

@@ -7,7 +7,6 @@ import { claimCoveredByTip } from "../src/lanes/hidden-changes";
 import { createLaneHostOps } from "../src/lanes/host";
 import type { LandLane, LandRequest } from "../src/lanes/land";
 import { LAND_PROBE_BACKSTOP_MS, LandProbeCache } from "../src/lanes/land-outside";
-import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { classifyClosedLaneMessage } from "../src/lanes/trigger";
 import { defaultGit, type GitRunner, verifyClaim } from "../src/lanes/verify";
 import { createLogger } from "../src/log";
@@ -188,10 +187,10 @@ describe("lane-land", () => {
 			const { repo } = repoWithOrigin();
 			let name = "";
 			const h = harness({
-				collectDiff: async (laneCwd, range, sha) => {
-					// The owner pauses the lane while the integrity read runs: the verdict must end superseded.
+				verify: async (evidence, cwd, baseSha, baseBranch) => {
+					// The owner pauses the lane while git judges the claim: the verdict must end superseded.
 					if (name !== "") h.store.transitionLane(name, "paused", { event: "paused", detail: "owner paused" });
-					return collectLaneDiff(laneCwd, range, sha);
+					return verifyClaim(evidence, cwd, baseSha, baseBranch);
 				},
 			});
 			const started = await h.manager.start({ title: "legacy", cwd: repo, channel: CHANNEL, acceptance: [CHECK_A] });

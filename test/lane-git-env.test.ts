@@ -80,21 +80,6 @@ describe("the core's git ignores replace refs", () => {
 		await expectBlocked(at);
 	});
 
-	test("a replaced blob does not hide the real content from the integrity check", async () => {
-		const at = await guardedLane();
-		const { cwd } = at.lane;
-		commitSource(cwd, HARMLESS);
-		const harmless = git(cwd, "rev-parse", "HEAD:src/a.ts");
-		git(cwd, "reset", "-q", "--hard", at.base);
-		const real = commitSource(cwd, UNGUARDED);
-		git(cwd, "replace", git(cwd, "rev-parse", "HEAD:src/a.ts"), harmless);
-
-		const reply = await world.claim(at.h, at.lane, "src/a.ts 다듬기", real);
-		expect(reply).not.toContain("검증 통과");
-		expect(reply).toContain("TODO");
-		await expectBlocked(at);
-	});
-
 	test("an honest lane is verified and landed", async () => {
 		const at = await guardedLane();
 		const sha = commitSource(at.lane.cwd, HARMLESS);

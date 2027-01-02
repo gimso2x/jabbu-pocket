@@ -10,8 +10,6 @@ import type { Daemon } from "../src/daemon/daemon";
 import { DiscordChannel } from "../src/discord/channel";
 import { buildLaneOutcomeCard } from "../src/lanes/card";
 import type { LaneHostOps } from "../src/lanes/host";
-import { LaneDiffUnavailable } from "../src/lanes/integrity";
-import { collectLaneDiff } from "../src/lanes/lane-diff";
 import { LaneManager } from "../src/lanes/manager";
 import {
 	CLAIM_GRACE_MS,
@@ -117,8 +115,6 @@ interface HarnessOptions {
 
 	/** Worktree host operations; absent: the real git worktree ops. */
 	hostOps?: LaneManagerDeps["hostOps"];
-	/** The lane's diff reader; absent: the real `git diff`. */
-	collectDiff?: LaneManagerDeps["collectDiff"];
 }
 
 function harness(options: HarnessOptions = {}): Harness {
@@ -410,12 +406,10 @@ describe("verifyClaim (real git)", () => {
 		return { repo, base };
 	}
 
-	test("a clean-looking outer tree with an ignored nested repository is refused, and its lane diff is unavailable (QA #224)", async () => {
+	test("a clean-looking outer tree with an ignored nested repository is refused (QA #224)", async () => {
 		const { repo, base } = repoWithHiddenNested();
 		expect(git(repo, "status", "--porcelain")).toBe("");
 		expect(await refusal({ repo, commit: "HEAD", summary: "s" }, repo, base)).toContain("nested_repo: nested");
-		const head = git(repo, "rev-parse", "HEAD");
-		await expect(collectLaneDiff(repo, { baseSha: base }, head)).rejects.toBeInstanceOf(LaneDiffUnavailable);
 	});
 
 	test("a symlinked directory is not walked into and a submodule is not a nested repository", async () => {
@@ -427,7 +421,6 @@ describe("verifyClaim (real git)", () => {
 		const head = git(repo, "rev-parse", "HEAD");
 		expect(await nestedRepos(repo, defaultGit)).toEqual([]);
 		expect(await verifyClaim({ repo, commit: "HEAD", summary: "s" }, repo, base)).toEqual({ ok: true, sha: head });
-		expect((await collectLaneDiff(repo, { baseSha: base }, head)).diff).toContain("link");
 
 		git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", makeRepo(repos), "sub");
 		git(repo, "commit", "-q", "-m", "add submodule");
@@ -1101,8 +1094,7 @@ describe("done claims are verified by the core", () => {
 
 	test("5-minute rule (fake clock): a claim whose check could not run is judged after 5 minutes and closes only if it passes", async () => {
 		const { verify, calls } = flakyVerify({ ok: true, sha: SHA });
-		// The stubbed verdict's sha names no commit, so there is no diff to read.
-		const { h, lane } = await startedLane("slow", { verify, collectDiff: async () => ({ diff: "", unread: [] }) });
+		const { h, lane } = await startedLane("slow", { verify });
 		const text = await claimHead(h, lane, "s", cwdOf());
 		expect(text).toContain("5분");
 		expect(h.store.getLane(lane.name)?.status).toBe("done-claimed");

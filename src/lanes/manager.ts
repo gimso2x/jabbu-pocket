@@ -100,12 +100,8 @@ export class LaneManager {
 	 * The owner stops this one lane (`멈춰` in the thread or the ⏸ button): registry first, then the turn
 	 * (`pauseLane`; a closed lane only has its auto-merge held).
 	 */
-	async pause(
-		name: string,
-		by: "owner-message" | "button" | "integrity-unanswered",
-		detail: string = by,
-	): Promise<LaneRequestOutcome> {
-		return pauseLane(this.#core, name, by, detail);
+	async pause(name: string, by: "owner-message" | "button"): Promise<LaneRequestOutcome> {
+		return pauseLane(this.#core, name, by);
 	}
 
 	/** The owner gives the lane back (`계속`/▶), the only way out of `paused` (see `resumeLane`). */

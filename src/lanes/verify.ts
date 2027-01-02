@@ -176,10 +176,6 @@ export const defaultGit: GitRunner = gitRunner(GIT_TIMEOUT_MS);
 /** Local read-only runner: blocks lazy fetches and repository-configured `git status` filters. */
 export const localReadGit: GitRunner = gitRunner(GIT_TIMEOUT_MS, Number.POSITIVE_INFINITY, { localReadOnly: true });
 
-/** The most git output the integrity check reads of a lane's diff; a lane that wrote more is held, not read whole. */
-export const LANE_DIFF_MAX_BYTES = 512 * 1024;
-export const cappedDiffGit: GitRunner = gitRunner(GIT_TIMEOUT_MS, LANE_DIFF_MAX_BYTES, { localReadOnly: true });
-
 export const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 
 /** A real directory path on the bot's own fs, `undefined` when missing or not a directory. */
@@ -243,7 +239,7 @@ export async function nestedRepos(top: string, git: GitRunner): Promise<string[]
 		}
 	}
 	if (found.length === 0) return found;
-	// Only the found paths: the whole index of a large repository is over the lane diff's output cap.
+	// Only the found paths, never the whole index of a large repository.
 	const listed = await git(["-C", top, "--literal-pathspecs", "ls-files", "-s", "-z", "--", ...found]);
 	if (listed.code !== 0) return { failed: `git ls-files failed in ${top}: ${failureLine(listed)}` };
 	const submodules = new Set(
@@ -265,22 +261,15 @@ export interface RevParseBatch {
  * Several lookups in `dir` with one `git rev-parse [--show-toplevel] <revs…> --` (the `--` makes each a revision,
  * never a path). `undefined` unless every one resolves: the caller then asks git one name at a time as before, so a
  * name that does not resolve is reported exactly as it always was. A git that cannot run rejects, as a single call would.
- * `maybeRef`, a full ref name (`refs/<letter>…`), may be missing without failing the call: it is then left out of
- * `ids`, as `rev-parse --verify --quiet <maybeRef>` would find nothing.
  */
 export async function revParseBatch(
 	git: GitRunner,
 	dir: string,
 	revs: readonly string[],
 	withTop: boolean,
-	maybeRef?: string,
 ): Promise<RevParseBatch | undefined> {
-	// `--glob` prints the ref's id, or nothing when it is absent. One bracketed character makes it a pattern that matches
-	// exactly that name: without a glob character git would match only the refs below it (`<name>/*`). A ref name holds
-	// no `*`, `?` or `[` (`git check-ref-format`), so the rest of it matches itself.
-	const glob = maybeRef === undefined ? [] : [`--glob=refs/[${maybeRef.charAt(5)}]${maybeRef.slice(6)}`];
 	const top = withTop ? ["--show-toplevel"] : [];
-	const result = await git(["-C", dir, "rev-parse", ...top, ...revs, ...glob, "--"]);
+	const result = await git(["-C", dir, "rev-parse", ...top, ...revs, "--"]);
 	if (result.code !== 0) return undefined;
 	const lines = result.stdout.split("\n");
 	const topDir = withTop ? realDir((lines.shift() ?? "").trim()) : undefined;
@@ -290,14 +279,7 @@ export async function revParseBatch(
 		if (!SHA_PATTERN.test(id)) return undefined;
 		ids.set(rev, id);
 	}
-	let end = revs.length;
-	if (maybeRef !== undefined && lines[end] !== "--") {
-		const id = lines[end] ?? "";
-		if (!SHA_PATTERN.test(id)) return undefined;
-		ids.set(maybeRef, id);
-		end += 1;
-	}
-	return lines[end] === "--" ? { top: topDir, ids } : undefined;
+	return lines[revs.length] === "--" ? { top: topDir, ids } : undefined;
 }
 
 /** `git(args)`, the single lookup of `rev`, unless `batch` already resolved it: then what git prints for it alone. */
@@ -322,6 +304,29 @@ export function claimedTopLevel(
 	git: GitRunner,
 ): Promise<string | undefined> {
 	return realDir(laneCwd) === claimedReal ? Promise.resolve(laneTop) : topLevel(claimedReal, git);
+}
+
+/** `origin/<baseBranch>`'s commit as git answers: exit 1 when there is no such tracking ref. */
+export const originTip = (git: GitRunner, repo: string, baseBranch: string): Promise<GitResult> =>
+	git(["-C", repo, "rev-parse", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}^{commit}`]);
+
+/**
+ * Where `tip` forked from `baseBranch`, what a lane's changes are read from: the merge-base of `tip` with the base's
+ * local and `origin` tips (when tracked), whichever is further along. Lanes land by PR, so the local base lags; where
+ * neither merge-base contains the other (the lane holds unpushed local commits and merged `origin`) it is `origin`'s,
+ * what a pull request into it carries — `git merge-base <tip> <local> <origin>` would pick either. A git failure is
+ * answered as git gave it.
+ */
+export async function forkPoint(git: GitRunner, repo: string, baseBranch: string, tip: string): Promise<GitResult> {
+	const origin = await originTip(git, repo, baseBranch);
+	if (origin.code !== 0 && origin.code !== 1) return origin;
+	const near = await git(["-C", repo, "merge-base", `refs/heads/${baseBranch}`, tip]);
+	if (origin.code !== 0 || near.code !== 0) return near;
+	const far = await git(["-C", repo, "merge-base", origin.stdout.trim(), tip]);
+	if (far.code !== 0 || far.stdout.trim() === near.stdout.trim()) return far;
+	const older = await git(["-C", repo, "merge-base", "--is-ancestor", far.stdout.trim(), near.stdout.trim()]);
+	if (older.code === 0) return near;
+	return older.code === 1 ? far : older;
 }
 
 /** HEAD of the lane cwd's repository when the lane starts; undefined when there is no repository or no commit yet. */

@@ -7,7 +7,6 @@ import { type SshOmpRow, sshOmpRuntime } from "../src/dispatch/ssh-omp-runtime";
 import { buildDispatchTool } from "../src/dispatch/tool";
 import { hiddenChanges } from "../src/lanes/hidden-changes";
 import { createLaneHostOps } from "../src/lanes/host";
-import { classifyLaneCompletion } from "../src/lanes/integrity";
 import { LaneInputError } from "../src/lanes/manager-constants";
 import { RESERVATION_TTL_MS } from "../src/lanes/reservations";
 import { assertCheckPlacement, parseChecks, parseSignal, runSignal, type SignalIo } from "../src/lanes/signals";
@@ -215,80 +214,6 @@ describe("qa-z-safety", () => {
 });
 
 // qa-x lane, dispatch and safety-guard defects, one block per defect.
-
-const GUARD = "guard_deletion_without_adversarial_regression";
-const categories = (diff: string): string[] =>
-	classifyLaneCompletion({ summary: "done", diff }).map((refusal) => refusal.category);
-const fileDiff = (file: string, ...lines: string[]): string[] => [
-	`diff --git a/${file} b/${file}`,
-	`--- a/${file}`,
-	`+++ b/${file}`,
-	"@@ -1 +1 @@",
-	...lines,
-];
-
-describe("3. lane integrity: `#` is code in TS/JS (qa-x #38)", () => {
-	test("deleting a private guard member `#validate` is a guard deletion", () =>
-		expect(categories(fileDiff("src/p3.ts", "-\t#validate(t: string): boolean {").join("\n"))).toEqual([GUARD]));
-
-	test("a `#` comment in Python or shell is still a comment", () => {
-		expect(categories(fileDiff("tools/a.py", "-    # validate input later").join("\n"))).toEqual([]);
-		expect(categories(fileDiff("tools/a.sh", "-# refuse root").join("\n"))).toEqual([]);
-	});
-});
-
-describe("4. lane integrity: a guard pasted into a string or comment is not a move (qa-x #72)", () => {
-	const guard = '\tif (!ok) throw new Error("denied");';
-	const removedFromA = fileDiff("src/a.ts", `-${guard}`);
-
-	test("re-added inside a multi-line template literal of another file: refused", () => {
-		const diff = [...removedFromA, ...fileDiff("src/b.ts", "+const doc = `", `+${guard}`, "+`;")].join("\n");
-		expect(categories(diff)).toEqual([GUARD]);
-	});
-
-	test("re-added inside a template literal or block comment of the same hunk: refused", () => {
-		expect(categories(fileDiff("src/a.ts", `-${guard}`, "+const doc = `", `+${guard}`, "+`;").join("\n"))).toEqual([
-			GUARD,
-		]);
-		expect(categories(fileDiff("src/a.ts", `-${guard}`, "+/*", `+${guard}`, "+*/").join("\n"))).toEqual([GUARD]);
-	});
-
-	test("re-added as code (a move) is still accepted", () => {
-		const diff = [...removedFromA, ...fileDiff("src/b.ts", "+const doc = `x`;", `+${guard}`)].join("\n");
-		expect(categories(diff)).toEqual([]);
-	});
-});
-
-describe("5. lane integrity: a renamed file pairs its edited guard (qa-x #73)", () => {
-	test("rename plus a changed message is an edit, not a deletion", () => {
-		const diff = [
-			"diff --git a/src/old.ts b/src/new.ts",
-			"similarity index 90%",
-			"rename from src/old.ts",
-			"rename to src/new.ts",
-			"--- a/src/old.ts",
-			"+++ b/src/new.ts",
-			"@@ -3 +3 @@",
-			'-\tif (!ok) throw new Error("denied");',
-			'+\tif (!ok) throw new Error("not allowed");',
-		].join("\n");
-		expect(categories(diff)).toEqual([]);
-	});
-
-	test("rename plus a changed condition is still a deletion", () => {
-		const diff = [
-			"diff --git a/src/old.ts b/src/new.ts",
-			"rename from src/old.ts",
-			"rename to src/new.ts",
-			"--- a/src/old.ts",
-			"+++ b/src/new.ts",
-			"@@ -3 +3 @@",
-			'-\tif (!ok) throw new Error("denied");',
-			'+\tif (false) throw new Error("denied");',
-		].join("\n");
-		expect(categories(diff)).toContain(GUARD);
-	});
-});
 
 describe("6. hiddenChanges: a mode change under assume-unchanged (qa-x #74)", () => {
 	let dir: string;
@@ -864,19 +789,6 @@ describe("qa-tuv-secrets", () => {
 				expectMasked(oneLine(straddle(max - 1, JWT), max));
 				expectMasked(oneLine(straddle(max - 1, SK), max));
 			}
-		});
-
-		test("integrity: the excerpt masks before its 120-char cut", () => {
-			const diff = [
-				"diff --git a/src/a.ts b/src/a.ts",
-				"--- a/src/a.ts",
-				"+++ b/src/a.ts",
-				"@@ -0,0 +1 @@",
-				`+${straddle(120, JWT, "// TODO ")}`,
-			].join("\n");
-			const refusals = classifyLaneCompletion({ summary: "", diff });
-			expect(refusals.map((refusal) => refusal.category)).toContain("unfinished_work_marker");
-			for (const refusal of refusals) expectMasked(refusal.excerpt);
 		});
 	});
 });
